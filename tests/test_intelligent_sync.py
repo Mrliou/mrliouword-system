@@ -22,13 +22,16 @@ import pytest
 import requests
 
 from integrations.github.logical_extractor import LogicalStructureExtractor
+from integrations.github.logical_extractor import (
+    LogicalStructureExtractor as LogicalExtractor,
+)
 from integrations.particle.memory_storage import ParticleMemoryStorage
 from integrations.particle.naming_engine import ParticleNamingEngine
 from integrations.particle.test_recorder import ParticleTestRecorder
 from integrations.particle.test_recorder import TestReport as ParticleValidationReport
 from integrations.webgpu.attention_filter import AttentionFilter, VectorCore
 from scripts import global_github_search
-from scripts.global_github_search import GitHubSearchEngine
+from scripts.global_github_search import GitHubSearchEngine, CodeSnippet
 
 SYNC_SCRIPT = Path(__file__).resolve().parents[1] / 'scripts' / 'intelligent_repo_sync.py'
 SEARCH_URL = 'https://api.github.com/search/code'
@@ -747,10 +750,12 @@ async def test_sync_real_extractor_reaches_storage_without_rewriting_patterns():
     sync.attention_filter.filter_by_attention.return_value = []
     sync.naming_engine = Mock()
     sync.naming_engine.generate_name.return_value = SimpleNamespace(
-        particle_name='fx.pattern.attention', particle_type='fx.pattern.attention'
+        particle_name='fx.pattern.attention', particle_type='fx.pattern.attention',
+        version='v1', confidence=1.0
     )
     sync.memory_storage = Mock()
     sync.memory_storage.store.return_value = (object(), True)
+    sync.memory_storage.verify_merkle_chain.return_value = (True, [])
     sync._save_report = Mock()
 
     report = await sync.sync_pattern('attention', limit=1)
