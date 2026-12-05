@@ -1,6 +1,7 @@
 """
 統一的配置管理系統
 """
+
 from typing import List, Optional
 import yaml
 from pydantic import Field
@@ -12,6 +13,7 @@ try:
         BaseSettings as PydanticBaseSettings,
         SettingsConfigDict as PydanticSettingsConfigDict,
     )
+
     HAS_PYDANTIC_SETTINGS = True
 except ImportError:  # pragma: no cover - pydantic v1 fallback
     from pydantic import BaseSettings as PydanticBaseSettings  # type: ignore
@@ -53,7 +55,11 @@ class MrliouwordConfig(PydanticBaseSettings):
     log_format: str = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 
     # API 設定
-    api_host: str = Field(default="0.0.0.0", validation_alias="API_HOST")
+    # bandit B104(hardcoded_bind_all_interfaces)：綁定 0.0.0.0 是刻意的 ——
+    # 本 SDK 的 API server 需要對外提供服務（容器與 DL580 實機皆由外部連入），
+    # 綁 127.0.0.1 會讓服務只剩本機可達，是行為變更而非修正。
+    # 實際綁定位址可由環境變數 API_HOST 覆寫，部署端要收斂時設它即可。
+    api_host: str = Field(default="0.0.0.0", validation_alias="API_HOST")  # nosec B104
     api_port: int = Field(default=8000, validation_alias="API_PORT")
     api_workers: int = Field(default=4, validation_alias="API_WORKERS")
 
@@ -80,9 +86,12 @@ class MrliouwordConfig(PydanticBaseSettings):
 
     # 成本追蹤
     track_costs: bool = Field(default=True, validation_alias="TRACK_COSTS")
-    cost_alert_threshold: float = Field(default=100.0, validation_alias="COST_ALERT_THRESHOLD")
+    cost_alert_threshold: float = Field(
+        default=100.0, validation_alias="COST_ALERT_THRESHOLD"
+    )
 
     if not HAS_PYDANTIC_SETTINGS:
+
         class Config:
             env_file = ".env"
             env_file_encoding = "utf-8"
