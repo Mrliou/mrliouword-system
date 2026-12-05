@@ -112,7 +112,11 @@ jobs:
         run: twine check dist/*
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v3
+        # v3 已被 GitHub 強制失敗（deprecation，2024-04-16 公告）：
+        #   ##[error]This request has been automatically failed because it
+        #   uses a deprecated version of `actions/upload-artifact: v3`.
+        # 對齊本倉庫 intelligent-sync.yml 與 closure-sync.yml 既有的 v4。
+        uses: actions/upload-artifact@v4
         with:
           name: dist
           path: dist/
