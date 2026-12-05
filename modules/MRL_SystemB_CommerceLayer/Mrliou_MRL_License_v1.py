@@ -269,6 +269,24 @@ class MrliouMRLGrant:
         }
 
 
+def Mrliou_MRL_signature_grant_state(record: Mapping[str, Any]) -> str:
+    """只看簽名欄位本身的歸屬，**不讀** source_provenance 的宣告。
+
+    授權判定（Mrliou_MRL_classify_grant）必須把宣告一起算進去，否則未簽名
+    來源轉出的 envelope 會憑 LAW-0 的 origin_signature 取得授權。但「載體有
+    沒有保留 origin_signature」是另一件事：簽名明明在，就不能說它沒保留。
+
+    兩件事分開，報告才講得出正確的違約原因——否則會對一個簽名在場的載體
+    印出「載體未保留 origin_signature」，那是不實陳述。
+    """
+    values = Mrliou_MRL_source_signature_values(record)
+    if not values:
+        return UNGRANTED_PENDING
+    if all(Mrliou_MRL_is_own_authority(value) for value in values):
+        return MRL_GRANTED
+    return FOREIGN_CLAIMED
+
+
 def Mrliou_MRL_classify_grant(record: Mapping[str, Any]) -> str:
     """判定一筆授權紀錄的權威歸屬，回傳 GRANT_STATES 之一。
 
@@ -285,13 +303,7 @@ def Mrliou_MRL_classify_grant(record: Mapping[str, Any]) -> str:
     沒有這一步，未簽名來源轉出的粒子 envelope 會憑 LAW-0 的
     origin_signature=MrLiouWord 被判成已授權。
     """
-    values = Mrliou_MRL_source_signature_values(record)
-    if not values:
-        inferred = UNGRANTED_PENDING
-    elif all(Mrliou_MRL_is_own_authority(value) for value in values):
-        inferred = MRL_GRANTED
-    else:
-        inferred = FOREIGN_CLAIMED
+    inferred = Mrliou_MRL_signature_grant_state(record)
 
     # 這筆紀錄自己宣告的來源出身（source_provenance）只能收緊，不能放寬。
     # 粒子 envelope 的 origin_signature 依 LAW-0 恆為 MrLiouWord，少了這一步，
@@ -317,13 +329,22 @@ def Mrliou_MRL_check_signature_retention(
     標了他方簽名也是違約——但兩者原因不同，報告要分得開，所以回傳 state
     而不是只回一個布林。
 
+    **retained 只看簽名本身**（Mrliou_MRL_signature_grant_state），不看
+    source_provenance 的宣告。宣告會讓 state 收緊到 ungranted_pending，
+    但不得把一個在場的簽名說成沒保留——第 1 條管的是簽名的保留，不是出身。
+    要分辨「簽名被抹掉」與「簽名在、但自己宣告來源未簽名」，看
+    retained 搭配 declared_provenance。
+
     只讀、只定位，絕不改寫 artifact（LAW-2）。
     """
     state = Mrliou_MRL_classify_grant(artifact)
+    signature_state = Mrliou_MRL_signature_grant_state(artifact)
     return {
         "located": Mrliou_MRL_locate(artifact, fallback),
         "state": state,
-        "retained": state == MRL_GRANTED,
+        "retained": signature_state == MRL_GRANTED,
+        "signature_state": signature_state,
+        "declared_provenance": Mrliou_MRL_declared_provenance(artifact),
         "signatures": list(Mrliou_MRL_source_signatures(artifact)),
         "clause": "chatserver-license.txt GRANT OF LICENSE 1",
     }

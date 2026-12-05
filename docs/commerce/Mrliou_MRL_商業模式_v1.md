@@ -153,7 +153,15 @@ principle:
 `cloudflare/*` 三支 Worker 的自動部署 workflow、C 語言本地 server。
 
 `deploy/docker-compose.yml` 裡**只有拉現成 image 的服務起得來**：
-pgvector（`pgvector/pgvector:pg16`）、Redis、MinIO、Authentik、Caddy。
+pgvector（`pgvector/pgvector:pg16`）、Redis、MinIO、Authentik。
+
+Caddy 用的是現成 image（`caddy:2-alpine`），但**不在「起得來」那一列**：
+它的 `depends_on`（compose L64-66）指著下面那兩個缺 Dockerfile 的服務
+——`mrliouai-control-center` 與 `mrl-api-gateway`——所以 `docker compose up`
+會先去 build 它們、在那裡失敗，Caddy 不會起來。要單獨起它得明確指定服務
+並略過相依（例如 `docker compose up --no-deps caddy`），而且那樣起來的
+Caddy 後面沒有可代理的上游。初版把 Caddy 寫進可起清單，是我漏讀了
+`depends_on`。
 另外兩個服務**待建，起不來**——它們是 `build:` 而不是 `image:`，而指定的
 Dockerfile 在倉庫裡不存在（`find . -name 'Dockerfile*'` 零命中）：
 

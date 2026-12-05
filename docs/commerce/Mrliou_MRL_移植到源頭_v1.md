@@ -71,6 +71,20 @@ invariant 的關鍵字是 **silently**：投影承載產出本身不違規（四
 
 ## 執行步驟
 
+> **這一節已經執行完畢，保留為程序紀錄，不是待辦。**
+>
+> 搬移在 2026-12-05T13:44:36Z 由擁有者合併 PR
+> [dofaromg/mrliouword-system#99](https://github.com/dofaromg/mrliouword-system/pull/99)
+> 完成（head `26e4154`，merge commit `b437148`）。本文件開頭的
+> `status: 待執行` 寫於 2026-10-16，已被該次合併取代；依
+> `history_policy: append_only` 原文不改寫，狀態的更正記在這裡。
+>
+> 搬移後在 source 側發現的六條缺陷（SystemA 溯源洗白、網路階段尾綴、
+> 帳本換行、非 UTF-8 行、費率表型別、環境維度）由
+> [#101](https://github.com/dofaromg/mrliouword-system/pull/101)（`3f35082`）
+> 修正，**不在 #99 的搬移範圍內**。下面的步驟若要重跑（例如搬到另一個
+> 底座），仍然有效。
+
 **必須在一個以 `dofaromg/mrliouword-system` 為來源的工作階段執行。**
 
 ### 1. 從源頭 main 開分支
@@ -90,10 +104,22 @@ git fetch projection main transport/to-source/mrl-commerce-layer
 # 三個點，不是兩個點：從 fork point 起算
 git diff projection/main...projection/transport/to-source/mrl-commerce-layer \
     > /tmp/mrl-stack.patch
-# 套之前先確認 patch 裡沒有任何刪除（LAW-2 NO_DELETE）
-grep -c '^deleted file mode' /tmp/mrl-stack.patch   # 必須是 0
+# 套之前先確認 patch 裡沒有任何刪除（LAW-2 NO_DELETE）——查到就停，不要套
+if grep -q '^deleted file mode' /tmp/mrl-stack.patch; then
+    echo 'patch 含刪除檔案，停止；LAW-2 NO_DELETE' >&2
+    grep -n '^deleted file mode' -B 1 /tmp/mrl-stack.patch >&2
+    exit 1
+fi
 git apply --3way /tmp/mrl-stack.patch
 ```
+
+> **這個檢查原本擋不住任何東西。** 初版寫的是
+> `grep -c '^deleted file mode' ... # 必須是 0`——它只把筆數印在螢幕上，
+> 下一行 `git apply` 照跑。而且 `grep -c` 的離場碼跟直覺相反：**沒有**
+> 命中才回 1（失敗），命中回 0（成功），所以連「拿 `&&` 串起來」都會反過來
+> ——真的有刪除時反而算成功。`grep -q` + `if` 才是查到就 `exit 1`。
+> 這一條是 CodeRabbit 在 PR #101 上抓到的 Major，不是外部建議，是**我自己
+> 上一輪為了符合 LAW-2 加進來的那一行**本身不成立。
 
 > **必須用三個點（`...`），而且分支名是 `transport/to-source/mrl-commerce-layer`。**
 >
@@ -129,11 +155,24 @@ git apply --3way /tmp/mrl-stack.patch
 兩組測試都以 `unittest` 撰寫，**不需要 pytest 也能跑**：
 
 ```bash
-python3 modules/MRL_SystemB_CommerceLayer/tests/test_commerce_layer.py   # 68 passed
+python3 modules/MRL_SystemB_CommerceLayer/tests/test_commerce_layer.py
 cd modules/MRL_SystemA_ParticleLayer
-python3 -m unittest discover -s tests -p test_law_contract_regressions.py   # 14 passed
+python3 -m unittest discover -s tests -p test_law_contract_regressions.py
 cd -
 ```
+
+> **筆數看你套到哪一層，本節不再寫死。** 初版在指令後面註了
+> `# 68 passed` 與 `# 14 passed`，兩個數字都歸錯了對象：
+>
+> | 狀態 | SystemB | SystemA | 實測於 |
+> | --- | --- | --- | --- |
+> | 搬移 patch 自己（`26e4154`） | 48 | 10 | 2026-12-05 |
+> | 目前 source main（`3f35082`，含 #101 的六條修正） | 71 | 14 | 2026-12-05 |
+>
+> 68 從來沒有出現在 main 上——它是 PR #100 那份 patch 檔的中途狀態。
+> 動過這兩個測試檔的 commit 只有兩個：`26e4154`（搬移）與
+> `3f35082`（六條缺陷修正），`git log -- <兩個測試檔>` 可以自己查。
+> 把修正帶來的筆數記在搬移 patch 名下，會讓人以為套完 patch 就該看到 71。
 
 > **`-p` 不能省。** `tests/` 裡還有 `test_particle_layer.py`，它在模組
 > 最上層 `import pytest`。預設 pattern `test*.py` 會連它一起匯入，

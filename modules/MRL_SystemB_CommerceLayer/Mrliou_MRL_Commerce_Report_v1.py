@@ -18,7 +18,9 @@ particle: fx.trace.merkle  (Merkle 驗證, dom=trace, act=verify)
 - network_phase 與 phase_known：對外授權在 Phase 1 下不成立，報告要講出
   自己是在哪個階段下做的判定；階段讀不到就 phase_known=False，
   「不知道」不會被讀成「已開放」。
-- unpriced：有用量但費率未填的 (軸別, 單位)。逐一列出，不以 0 計價充數。
+- unpriced：有用量但費率未填的 (環境, 軸別, 單位)。逐一列出，不以 0 計價
+  充數。同一個單位在兩個環境都沒有費率就是兩筆——但「幾個單位未定價」要算
+  相異的 (軸別, 單位)，不是算這個列表的長度。
 - currency 與 Decimal 金額：金額以精確的十進位字串輸出並附幣別。沒有幣別就
   不是可請款的金額；用二進位浮點算出的 0.30000000000000004 也不是。
 - 壞帳逐筆列出：帳本裡軸別、單位或 qty 不合法的列不會被靜默跳過。那種跳過
@@ -184,17 +186,35 @@ def Mrliou_MRL_build_commerce_report(
 
         if state == UNGRANTED_PENDING:
             ungranted_located.append(located)
-            failures.append(
-                {
-                    "located": located,
-                    "reason": "SignatureNotRetained",
-                    "detail": (
-                        "chatserver-license.txt GRANT OF LICENSE 1: "
-                        "載體未保留 origin_signature"
-                    ),
-                    "grant_state": state,
-                }
-            )
+            if retention.get("retained"):
+                # 簽名在、而且屬於本權威，但這一列自己宣告來源未簽名。
+                # 不成立的是**授權**，不是簽名的保留——原因必須分開講，
+                # 否則報告會對一個簽名明明在的載體說它沒保留簽名。
+                failures.append(
+                    {
+                        "located": located,
+                        "reason": "UnsignedProvenanceDeclared",
+                        "detail": (
+                            "載體保留了 origin_signature，但自己宣告 "
+                            f"source_provenance="
+                            f"{retention.get('declared_provenance')!r}；"
+                            "未簽名來源不取得授權"
+                        ),
+                        "grant_state": state,
+                    }
+                )
+            else:
+                failures.append(
+                    {
+                        "located": located,
+                        "reason": "SignatureNotRetained",
+                        "detail": (
+                            "chatserver-license.txt GRANT OF LICENSE 1: "
+                            "載體未保留 origin_signature"
+                        ),
+                        "grant_state": state,
+                    }
+                )
         elif state == FOREIGN_CLAIMED:
             foreign_located.append(located)
             failures.append(
@@ -310,7 +330,15 @@ def Mrliou_MRL_build_commerce_report(
                     entry["amount"] = None
                     entry["unpriced_reason"] = str(exc)
                     unpriced.append(
-                        {"axis": axis, "unit": unit, "qty": str(qty)}
+                        {
+                            "axis": axis,
+                            "unit": unit,
+                            # 哪個環境的這個單位沒有費率，講明白：少了它，
+                            # 同一個單位在兩個環境各出現一次，看起來像兩個
+                            # 單位未定價。
+                            "environment": record_env,
+                            "qty": str(qty),
+                        }
                     )
                     amount_sum = None
                 else:
@@ -414,7 +442,11 @@ def Mrliou_MRL_format_commerce_report(report: Mapping[str, Any]) -> str:
     if report.get("priced"):
         money = f"合計 {report.get('amount_total')} {report.get('currency')}"
     elif report.get("unpriced"):
-        money = f"無法計價（{len(report['unpriced'])} 個單位未填費率）"
+        unpriced_units = {
+            (entry.get("axis"), entry.get("unit"))
+            for entry in report["unpriced"]
+        }
+        money = f"無法計價（{len(unpriced_units)} 個單位未填費率）"
     elif report.get("amount_total") is None and report.get("usage"):
         money = "無法計價（費率表不可採用：簽名或幣別未過）"
     else:

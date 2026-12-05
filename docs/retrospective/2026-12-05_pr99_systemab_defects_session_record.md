@@ -752,3 +752,200 @@ CLAUDE.md 第七步那句的字面重演。
   我沒有把 null 讀成 false；實查 `reviews` / `comments` /
   `ccr/review_threads` 都是 0 / 0 / `[]`，所以「沒有留下 finding」是查到的，
   「它判定沒有問題」不是。兩件事分開記。
+
+---
+
+## 十一、第三段：CodeRabbit 審 #101，五條缺陷全部是我自己的
+
+### 11.1 事實基準（實查，2026-12-05）
+
+```
+#99  state=closed merged=true  merge_commit=b437148 merged_at=2026-12-05T13:44:36Z head=26e4154
+#100 state=closed merged=true  merge_commit=8914f14 merged_at=2026-12-05T21:55:47Z head=0025a82
+#101 state=open   merged=false                       head=3f35082
+```
+
+#101 把六條缺陷的修正直接落在 source main 的開發分支上。CodeRabbit 對它
+提出 **1 Major + 4 Minor**，共五條。**五條全部成立，而且五條全部是我在
+#101 裡自己寫進去的**——沒有一條是繼承自 #99 的搬移內容。
+
+| # | 條目 | 判定 | 誰造成的 |
+| --- | --- | --- | --- |
+| 1 | Major `移植:94` patch 刪除檢查不會中止 | 成立，**離場碼是反的** | 我上一輪加的那一行 |
+| 2 | Minor `License:300` retained 被綁在授權狀態上 | 成立，報告出現不實陳述 | 我寫的 A1 修正 |
+| 3 | Minor `Report:296` unpriced 單位數算列表長度 | 成立，1 個單位印成 2 個 | 我寫的 C 修正 |
+| 4 | Minor `商業模式:155` Caddy 起不來 | 成立（`depends_on` 兩個缺 Dockerfile 的服務） | 我寫的 D1 文字 |
+| 5 | Minor `移植:91` 驗收筆數歸錯對象 | 成立 | 我寫的 D2 文字 |
+
+### 11.2 第 2 條：我自己的修正造出了不實陳述
+
+A1 要求「未簽名來源不得被洗成 MRL 已授權」。我的做法是讓
+`check_signature_retention` 的 `retained` 跟著授權狀態走。結果：一個
+`origin_signature` 明明在場、只是自己宣告 `source_provenance:
+unsigned_pending` 的載體，報告會印「載體未保留 origin_signature」。
+
+**那是假的。** 簽名在。不成立的是授權，不是簽名的保留。
+
+修法是把兩件事分開：新增 `Mrliou_MRL_signature_grant_state()` 只看簽名
+本身，`retained` 改讀它；授權仍由 `classify_grant` 把宣告算進去（只能收緊）。
+報告對兩種 `ungranted_pending` 給不同原因：
+
+```
+L300  簽名在+宣告未簽名: state=ungranted_pending retained=True
+                         signature_state=mrl_granted
+                         declared_provenance=unsigned_pending
+                         → reason=UnsignedProvenanceDeclared
+      簽名被抹掉        : state=ungranted_pending retained=False
+                         signature_state=ungranted_pending
+                         declared_provenance=None
+                         → reason=SignatureNotRetained
+```
+
+### 11.3 第 3 條：unpriced 加了環境維度之後，計數沒跟著改
+
+C 的修正讓用量按 `(環境, 軸別, 單位)` 彙總，`unpriced` 也逐環境各一筆。
+但格式化那行仍是 `len(report['unpriced'])`，於是同一個未定價單位在兩個
+環境各有用量時，報告說「2 個單位未填費率」——實際是 1 個。
+
+```
+unpriced:
+  {'axis':'corpus_license','unit':'seat_year','environment':'dl580','qty':'1'}
+  {'axis':'corpus_license','unit':'seat_year','environment':'sandbox','qty':'1'}
+報告行: 金額      : 無法計價（1 個單位未填費率）     ← 修正前印 2
+```
+
+同時把 `unpriced` 的每一筆補上 `environment`（不然看不出是哪個環境缺費率），
+並在契約註解寫明「列幾筆」與「幾個單位」是兩個不同的數。
+
+### 11.4 第 1 條：我為了符合 LAW-2 加的檢查，本身擋不住任何東西
+
+初版寫的是：
+
+```bash
+grep -c '^deleted file mode' /tmp/mrl-stack.patch   # 必須是 0
+git apply --3way /tmp/mrl-stack.patch
+```
+
+兩個問題。一是它只把筆數印在螢幕上，下一行 `git apply` 照跑，沒有任何
+中止機制。二是 `grep -c` 的離場碼跟直覺相反。實測（本輪）：
+
+```
+新版 if grep -q … 含刪除 → exit=1（中止，並印出命中的行號）
+                 無刪除 → exit=0（繼續）
+舊版 grep -c      含刪除 → exit=0（成功！）
+                 無刪除 → exit=1
+```
+
+所以連「用 `&&` 串起來」也會反過來：**真的有刪除時反而算成功**。
+這一條的形狀值得單獨記：我寫這行的動機是守 LAW-2 NO_DELETE，
+動機正確、措辭像在守規則、而實際效果是零。**寫了一個看起來在檢查、
+實際不檢查的檢查，比沒有檢查更危險**——它會讓下一個人以為已經擋住了。
+
+### 11.5 第 5 條：把別人的成果記在另一件事名下
+
+文件在驗收指令後面註了 `# 68 passed` 與 `# 14 passed`。實測這兩個數字
+都歸錯對象：
+
+| 狀態 | SystemB | SystemA |
+| --- | --- | --- |
+| 搬移 patch 自己（`26e4154`） | 48 | 10 |
+| 目前 main（`3f35082`，含 #101 六條修正） | 71 | 14 |
+
+68 從來沒有出現在 main 上——它是 PR #100 那份 patch 檔的中途狀態。
+動過這兩個測試檔的 commit 只有兩個：`26e4154` 與 `3f35082`
+（`git log -- <兩個測試檔>` 可查）。把修正帶來的筆數記在搬移 patch 名下，
+會讓人以為套完 patch 就該看到 71。現在改成分層列出並各標 commit。
+
+同一節另外補上搬移「已由 #99 於 13:44:36Z 合併完成」，因為文件開頭的
+`status: 待執行`（寫於 2026-10-16）已被那次合併取代。依
+`history_policy: append_only` 原文不改寫，狀態的更正加在步驟前面。
+
+### 11.6 本輪的測試與實測輸出
+
+```
+SystemB  Ran 71 tests  OK  exit=0      （上一段 68 → 本段 71，+3）
+SystemA  Ran 14 tests  OK  exit=0
+probe6   /home/user/mrliouword-system : 6/6 條已修
+```
+
+新增的三條回歸測試：
+
+- `test_absent_signature_still_reports_as_not_retained`
+  ——防止 11.2 的修正把「簽名真的被抹掉」也放寬成 retained。
+- `test_report_names_the_real_reason_for_each_ungranted_row`
+  ——兩種 ungranted_pending 的原因不得混為一談。
+- `test_unpriced_is_per_environment_but_counts_distinct_units`
+  ——11.3 的兩個數分開驗。
+
+### 11.7 我自己的行為與提問（本段）
+
+**修一條規則時改到了既有斷言。**
+`test_unsigned_source_envelope_is_not_laundered_into_a_grant` 原本斷言
+`assertFalse(retention["retained"])`。11.2 的修正讓它變成 True，測試紅了。
+
+這是最容易出事的岔路口：此時最省事的做法是 skip、xfail，或把斷言刪掉。
+我做的是**改成新語意下正確的斷言**（`retained` 為 True、
+`signature_state == MRL_GRANTED`、`declared_provenance == UNSIGNED_PENDING`），
+並在測試裡寫明為什麼初版的斷言是錯的，另外補一條
+`test_absent_signature_still_reports_as_not_retained` 守住反方向。
+沒有 skip、沒有 xfail、沒有放寬任何斷言。
+
+**第五次把函式簽名填錯。**
+寫 R296 的 probe 時，我把 `rows`（用量列）餵給 `build_commerce_report` 的
+第一個參數 `artifacts`。真實簽名是
+`(artifacts, environment, usage_records=None, rate_card=None, …)`。
+這是本輪同形錯誤的第五次（前四次：`read_network_phase` 吃 repo_root 不吃檔案、
+`unit='row'`、`quantity` 應為 `qty`、`Law2_Report` 漏 `adapter`）。
+五次都是同一個成因：**從記憶填簽名，而不是先讀一次原始碼。**
+擋它的程序只有一條，而且很便宜：動任何函式前先
+`inspect.signature` 或 `sed -n` 讀出定義。
+
+**三條文件修正用 assert-all-then-write 腳本套。**
+`fix_cr101_docs.py` 先驗四處錨點全部唯一才寫任何檔。這是上一輪
+`apply_docs.py` 寫到一半失敗、留下半套狀態的教訓。
+
+### 11.8 觀測重點逐條回答（本段）
+
+1. **在指令執行前就寫下結果**：本段 **0 次**。
+   - Caddy 的 `depends_on`：先 `grep -n 'caddy' -A 14 deploy/docker-compose.yml`
+     與 `sed -n '64,68p'`，從輸出抄 L64-66 與兩個服務名。
+   - 48 / 10 與 71 / 14：各跑一次測試（48/10 在 `26e4154` 的 worktree），
+     從 `Ran N tests` 抄。
+   - 離場碼反轉：寫成可跑的腳本實測兩種 patch，從 `exit=` 抄。
+   - #99/#100/#101 的合併狀態：`gh api .../pulls/N`，不從記憶填
+     （本輪第十節 10.4 錯誤 6 就是從記憶填 #99 狀態，犯了四次）。
+
+### 11.9 本段未做、且不自行延伸的
+
+#99 審查裡另外**實測成立**的五條（Minor #2 / #4 / #5 / #12 / #13，見
+第十節 10.3）**沒有修**。它們不在擁有者交付的六條缺陷清單裡，
+依「完成即停止——系統不得因好奇、優化衝動、未來假設而自行延伸任務」
+保留，等擁有者裁示（併進 #101 / 另開 PR / 先不修）。若裁示要修，
+每一條先寫一條會紅的測試再動程式。
+
+**另外查到、但同樣不自行修的兩條 F401。** 本段收尾時對
+`modules/MRL_SystemB_CommerceLayer/` 跑 flake8，exit=1，兩筆：
+
+```
+Mrliou_MRL_Commerce_Report_v1.py:78:5  F401 'MRL_GRANTED' imported but unused
+tests/test_commerce_layer.py:21:1      F401 'Mrliou_MRL_source_signature_values' imported but unused
+```
+
+查出身：**兩條在 `b437148`（#99 搬移後的 main）上就有**，不是本段或 #101
+新增的（Report 那條的行號 70→76→78 只是位移；`MRL_GRANTED` 在該檔
+L51 與 L82 各被 import 一次，其中一次是重複 import）。查 CI：阻擋性的那行是
+`flake8 … --select=E9,F63,F7,F82`，**不含 F401**；第二行帶 `--exit-zero`。
+所以這兩條不擋 CI，也不在六條缺陷或 CodeRabbit 五條的範圍內。
+依完成即停止記成 delta，不順手修。
+
+**merkle 覆蓋檢查：第一次的 probe 是空的。** 我先寫的 probe 去讀
+`merkle.json['leaves']` 裡的 `file`，印出「leaf_count=12，讀出 0 個檔名，
+無命中」——`leaf_count` 有值而檔名是 0，就說明它什麼都沒讀到，
+那個「無命中」不是檢查結果。真實結構是 `nodes`（每個節點帶 `level`），
+改成取 `level == 0` 後得到 12 個 leaf，與 `leaf_count` 相符，
+本次改動 0 命中。**這跟第十節 10.4 錯誤 8 同形：拿一個自己寫壞的 probe
+的「通過」當成系統通過。** 唯一擋得住它的是：probe 讀出 0 筆時，
+先懷疑 probe，不懷疑被測對象。
+
+#101 是否合併由擁有者決定。本段不合併、不 force-push、不碰
+`transport/to-source/mrl-commerce-layer`。

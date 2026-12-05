@@ -589,7 +589,10 @@ class ReportHonesty(unittest.TestCase):
         )
         self.assertEqual(
             report["unpriced"],
-            [{"axis": AXIS_PARTICLE, "unit": "sdk_call", "qty": "10"}],
+            # environment 是 unpriced 契約的一部分：要講得出是哪個環境的
+            # 這個單位沒有費率，否則混環境時看不出來。
+            [{"axis": AXIS_PARTICLE, "unit": "sdk_call",
+              "environment": ENV_SANDBOX, "qty": "10"}],
         )
         self.assertIsNone(report["amount_total"])
         self.assertFalse(report["priced"])
@@ -769,7 +772,12 @@ class Pr99ReviewRegressions(unittest.TestCase):
     def test_unsigned_source_envelope_is_not_laundered_into_a_grant(self):
         """粒子 envelope 的 origin_signature 恆為 MrLiouWord（LAW-0），
         所以授權判定必須另讀 source_provenance，否則未簽名的第三方來源
-        轉成 envelope 之後就被判成 mrl_granted、retained=True。"""
+        轉成 envelope 之後就被判成 mrl_granted。
+
+        但**不成立的是授權，不是簽名的保留**：簽名在場，retained 就該是
+        True。初版把 retained 綁在授權狀態上，於是報告會對一個簽名明明在
+        的載體印「載體未保留 origin_signature」——不實陳述。
+        """
         envelope = {
             "id": "u",
             "origin_signature": "MrLiouWord",
@@ -777,10 +785,96 @@ class Pr99ReviewRegressions(unittest.TestCase):
         }
         self.assertEqual(Mrliou_MRL_classify_grant(envelope), UNGRANTED_PENDING)
         retention = Mrliou_MRL_check_signature_retention(envelope)
-        self.assertFalse(retention["retained"])
+        # 授權不成立……
         self.assertEqual(retention["state"], UNGRANTED_PENDING)
+        # ……但簽名確實保留著，不得被說成沒保留。
+        self.assertTrue(retention["retained"])
+        self.assertEqual(retention["signature_state"], MRL_GRANTED)
+        self.assertEqual(retention["declared_provenance"], UNSIGNED_PENDING_STATE)
         # LAW-0 一個字都沒改：簽名還在，被改變的只有判定。
         self.assertEqual(envelope["origin_signature"], "MrLiouWord")
+
+    def test_absent_signature_still_reports_as_not_retained(self):
+        """簽名真的被抹掉時，retained 必須還是 False——上一條不能把它放寬。"""
+        retention = Mrliou_MRL_check_signature_retention({"id": "u"})
+        self.assertFalse(retention["retained"])
+        self.assertEqual(retention["signature_state"], UNGRANTED_PENDING)
+        self.assertEqual(retention["state"], UNGRANTED_PENDING)
+        self.assertIsNone(retention["declared_provenance"])
+
+    def test_report_names_the_real_reason_for_each_ungranted_row(self):
+        """兩種 ungranted_pending 的違約原因不得混為一談。
+
+        簽名在、但自己宣告未簽名 → UnsignedProvenanceDeclared。
+        簽名被抹掉               → SignatureNotRetained。
+        初版兩者都印「載體未保留 origin_signature」，對前者是不實陳述。
+        """
+        declared = {
+            "id": "declared",
+            "path": "declared.txt",
+            "origin_signature": "MrLiouWord",
+            "source_provenance": UNSIGNED_PENDING_STATE,
+        }
+        report = Mrliou_MRL_build_commerce_report([declared], "sandbox")
+        reasons = {f["reason"] for f in report["failures"]}
+        self.assertIn("UnsignedProvenanceDeclared", reasons)
+        self.assertNotIn("SignatureNotRetained", reasons)
+        detail = next(
+            f["detail"] for f in report["failures"]
+            if f["reason"] == "UnsignedProvenanceDeclared"
+        )
+        self.assertIn("保留了 origin_signature", detail)
+
+        stripped = {"id": "stripped", "path": "stripped.txt"}
+        report2 = Mrliou_MRL_build_commerce_report([stripped], "sandbox")
+        reasons2 = {f["reason"] for f in report2["failures"]}
+        self.assertIn("SignatureNotRetained", reasons2)
+        self.assertNotIn("UnsignedProvenanceDeclared", reasons2)
+
+    def test_unpriced_is_per_environment_but_counts_distinct_units(self):
+        """同一個未定價單位在兩個環境各有用量時，不得被數成兩個單位。
+
+        加上 environment 維度之後，unpriced 逐環境各一筆（要知道是哪個環境
+        沒有費率）；但報告說「N 個單位未填費率」時 N 必須是相異的
+        (軸別, 單位)。初版直接取列表長度，1 個單位印成 2 個。
+        """
+        # 幣別填了、費率仍是 null：這樣才會走到 unpriced 而不是停在幣別關卡
+        card = _priced_card(
+            rate=None, currency="TWD", axis=AXIS_CORPUS, unit="seat_year"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "usage.jsonl"
+            Mrliou_MRL_record_usage(
+                ledger, "g", AXIS_CORPUS, "seat_year", 1, ENV_SANDBOX
+            )
+            Mrliou_MRL_record_usage(
+                ledger, "g", AXIS_CORPUS, "seat_year", 1, "dl580"
+            )
+            rows = [
+                r for r in Mrliou_MRL_read_usage(ledger)
+                if not r.get("malformed")
+            ]
+        report = Mrliou_MRL_build_commerce_report(
+            [{"origin_signature": "MrLiouWord", "path": "a.txt"}],
+            ENV_SANDBOX,
+            usage_records=rows,
+            rate_card=card,
+        )
+        unpriced = report["unpriced"]
+        # 逐環境各一筆，而且每一筆都講得出是哪個環境
+        self.assertEqual(len(unpriced), 2)
+        self.assertEqual(
+            {entry["environment"] for entry in unpriced},
+            {ENV_SANDBOX, "dl580"},
+        )
+        # 但只有一個單位沒有費率
+        self.assertEqual(
+            len({(entry["axis"], entry["unit"]) for entry in unpriced}), 1
+        )
+        self.assertIn(
+            "1 個單位未填費率",
+            Mrliou_MRL_format_commerce_report(report),
+        )
 
     def test_declared_provenance_can_only_tighten_never_grant(self):
         """在列上自己寫 source_provenance='mrl_owned' 不得取得授權。"""
