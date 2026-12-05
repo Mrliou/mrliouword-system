@@ -41,7 +41,7 @@ jobs:
     strategy:
       matrix:
         python-version: ["3.10", "3.11"]
-    
+
     steps:
       - uses: actions/checkout@v3
 
@@ -116,6 +116,8 @@ jobs:
         #   ##[error]This request has been automatically failed because it
         #   uses a deprecated version of `actions/upload-artifact: v3`.
         # 對齊本倉庫 intelligent-sync.yml 與 closure-sync.yml 既有的 v4。
+        # 註：main 的 a17e6aa 同時也做了同一個 v3→v4 修復，兩邊結論一致；
+        # 合併時保留此處的說明註解，內容（@v4）無分歧。
         uses: actions/upload-artifact@v4
         with:
           name: dist
