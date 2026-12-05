@@ -42,7 +42,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional, Tuple
+from typing import Any, Dict, Mapping, Optional, Tuple  # noqa: F401
 
 try:  # 套件內匯入（從母體 import modules.MRL_SystemB_CommerceLayer 時）
     from ..MRL_SystemA_ParticleLayer.Mrliou_MRL_Identity_v1 import (
@@ -52,6 +52,10 @@ try:  # 套件內匯入（從母體 import modules.MRL_SystemB_CommerceLayer 時
         Mrliou_MRL_normalize_authority,
     )
     from ..MRL_SystemA_ParticleLayer.Mrliou_MRL_Provenance_v1 import (
+        FOREIGN_MARKED,
+        MRL_OWNED,
+        UNSIGNED_PENDING,
+        Mrliou_MRL_declared_provenance,
         Mrliou_MRL_locate,
         Mrliou_MRL_source_signature_values,
         Mrliou_MRL_source_signatures,
@@ -69,6 +73,10 @@ except ImportError:  # 相容 cd 進本目錄後直接 import
         Mrliou_MRL_normalize_authority,
     )
     from Mrliou_MRL_Provenance_v1 import (  # type: ignore[no-redef]
+        FOREIGN_MARKED,
+        MRL_OWNED,
+        UNSIGNED_PENDING,
+        Mrliou_MRL_declared_provenance,
         Mrliou_MRL_locate,
         Mrliou_MRL_source_signature_values,
         Mrliou_MRL_source_signatures,
@@ -107,12 +115,43 @@ _REGISTRY_PHASE_MAP = {
     "PHASE2_EXTERNAL_MAPPING": PHASE2_EXTERNAL,
 }
 
+#: 讀 registry 的 network_phase。**整值比對，不是前綴比對。**
+#:
+#: 原本的 r'^network_phase:\s*"?([A-Za-z0-9_]+)"?' 是前綴比對：
+#: [A-Za-z0-9_]+ 遇到 '-' 就停，結尾的 "? 又是可選的，所以
+#: network_phase: "PHASE2_EXTERNAL_MAPPING-disabled" 會 capture 到
+#: PHASE2_EXTERNAL_MAPPING，被映射成 Phase 2、phase_known=True，
+#: Mrliou_MRL_authorize 就放行對外授權——一個本來是「關掉」的值反而開了門。
+#: 那違反本函式自己的合約：讀不到該鍵時取最保守的一態，不得逕自假設已開放。
+#:
+#: 現在：引號用反向參照成對比對（未閉合的引號不算），值後面只允許空白與
+#: YAML 註解，然後必須是行尾。帶任何後綴的值都落進保守 fallback。
+_NETWORK_PHASE_RE = re.compile(
+    r'^network_phase:[ \t]*(?P<q>["\']?)(?P<value>[A-Za-z0-9_]+)(?P=q)'
+    r'[ \t]*(?:#[^\n]*)?$',
+    re.M,
+)
+
 # --- 授權三態（與 Mrliou_MRL_Provenance_v1 的來源權威三態同構命名）---------
 MRL_GRANTED = "mrl_granted"
 FOREIGN_CLAIMED = "foreign_claimed"
 UNGRANTED_PENDING = "ungranted_pending"
 
 GRANT_STATES: Tuple[str, ...] = (MRL_GRANTED, FOREIGN_CLAIMED, UNGRANTED_PENDING)
+
+#: 來源權威三態 → 授權三態。兩層同構，所以來源側擋下的東西不會從這邊漏進來。
+_PROVENANCE_TO_GRANT: Dict[str, str] = {
+    MRL_OWNED: MRL_GRANTED,
+    UNSIGNED_PENDING: UNGRANTED_PENDING,
+    FOREIGN_MARKED: FOREIGN_CLAIMED,
+}
+
+#: 授權三態的嚴格度，數字越大越保守。宣告只能收緊，不能放寬。
+_GRANT_STRICTNESS: Dict[str, int] = {
+    MRL_GRANTED: 0,
+    UNGRANTED_PENDING: 1,
+    FOREIGN_CLAIMED: 2,
+}
 
 
 class MrliouMRLCommerceError(RuntimeError):
@@ -137,6 +176,10 @@ def Mrliou_MRL_read_network_phase(
 
     讀不到檔或讀不到該鍵時**取最保守的一態**（Phase 1）並回報 known=False。
     依喚醒規則：看不到的歸「待找回」，不歸「不存在」，更不得逕自假設已開放。
+
+    比對是**整值**的，不是前綴（見 _NETWORK_PHASE_RE）：
+    "PHASE2_EXTERNAL_MAPPING-disabled" 這類帶後綴的值不會被讀成 Phase 2，
+    而是落進保守 fallback 並回報 known=False。
     """
     root = repo_root or Path(__file__).resolve().parents[2]
     registry = root / "registry" / "system_registry.yaml"
@@ -144,10 +187,10 @@ def Mrliou_MRL_read_network_phase(
         text = registry.read_text(encoding="utf-8")
     except OSError:
         return PHASE1_PRIVATE, False
-    match = re.search(r'^network_phase:\s*"?([A-Za-z0-9_]+)"?', text, re.M)
+    match = _NETWORK_PHASE_RE.search(text)
     if not match:
         return PHASE1_PRIVATE, False
-    mapped = _REGISTRY_PHASE_MAP.get(match.group(1))
+    mapped = _REGISTRY_PHASE_MAP.get(match.group("value"))
     if mapped is None:
         return PHASE1_PRIVATE, False
     return mapped, True
@@ -237,13 +280,31 @@ def Mrliou_MRL_classify_grant(record: Mapping[str, Any]) -> str:
     用原值而不是 str() 後的字串：摺疊會去掉標點，所以 str(["MRL"]) 摺完就是
     "mrl"，一個 list 就取得了授權。兩層必須用同一支判定函式，否則
     Provenance 擋下的列會從 License 這邊漏進來——那正是本次修掉的漏洞。
+
+    另外讀這筆紀錄自己宣告的 source_provenance：宣告只能讓判定更保守。
+    沒有這一步，未簽名來源轉出的粒子 envelope 會憑 LAW-0 的
+    origin_signature=MrLiouWord 被判成已授權。
     """
     values = Mrliou_MRL_source_signature_values(record)
     if not values:
-        return UNGRANTED_PENDING
-    if all(Mrliou_MRL_is_own_authority(value) for value in values):
-        return MRL_GRANTED
-    return FOREIGN_CLAIMED
+        inferred = UNGRANTED_PENDING
+    elif all(Mrliou_MRL_is_own_authority(value) for value in values):
+        inferred = MRL_GRANTED
+    else:
+        inferred = FOREIGN_CLAIMED
+
+    # 這筆紀錄自己宣告的來源出身（source_provenance）只能收緊，不能放寬。
+    # 粒子 envelope 的 origin_signature 依 LAW-0 恆為 MrLiouWord，少了這一步，
+    # to_unified(未簽名列).to_mrl() 的 envelope 會被判成 mrl_granted，
+    # check_signature_retention 還會回 retained=True。
+    declared = Mrliou_MRL_declared_provenance(record)
+    if declared is None:
+        return inferred
+    declared_grant = _PROVENANCE_TO_GRANT.get(declared, UNGRANTED_PENDING)
+    return max(
+        (inferred, declared_grant),
+        key=lambda s: _GRANT_STRICTNESS.get(s, _GRANT_STRICTNESS[UNGRANTED_PENDING]),
+    )
 
 
 def Mrliou_MRL_check_signature_retention(

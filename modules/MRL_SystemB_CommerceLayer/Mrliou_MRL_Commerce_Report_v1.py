@@ -23,6 +23,9 @@ particle: fx.trace.merkle  (Merkle 驗證, dom=trace, act=verify)
   不是可請款的金額；用二進位浮點算出的 0.30000000000000004 也不是。
 - 壞帳逐筆列出：帳本裡軸別、單位或 qty 不合法的列不會被靜默跳過。那種跳過
   會讓報告說 PASS 而真實用量憑空消失。
+- 用量按 (environment, 軸別, 單位) 分列，並附 environments 分布：帳本裡
+  environment 與本次宣告不符的列逐筆列成 failure（EnvironmentMismatch），
+  global_claim 因此自動變 False。100 筆 sandbox 以 dl580 出報告不會是 PASS。
 
 本函式**永不丟例外**這件事涵蓋費率表本身：他方簽名的費率表、沒有幣別的費率表、
 帳本裡的未知單位，全部變成報告裡的 failure，而不是把報告炸掉。
@@ -53,10 +56,13 @@ try:  # 套件內匯入
     from .Mrliou_MRL_Metering_v1 import (
         MrliouMRLUnpricedUnitError,
         AXIS_UNITS,
+        USAGE_ENVIRONMENT_UNSPECIFIED,
         Mrliou_MRL_invalid_usage,
         Mrliou_MRL_rate,
         Mrliou_MRL_rate_card_currency,
+        Mrliou_MRL_record_environment,
         Mrliou_MRL_sum_usage,
+        Mrliou_MRL_usage_problem,
     )
 except ImportError:  # 相容 cd 進本目錄後直接 import
     import sys
@@ -83,10 +89,13 @@ except ImportError:  # 相容 cd 進本目錄後直接 import
     from Mrliou_MRL_Metering_v1 import (  # type: ignore[no-redef]
         MrliouMRLUnpricedUnitError,
         AXIS_UNITS,
+        USAGE_ENVIRONMENT_UNSPECIFIED,
         Mrliou_MRL_invalid_usage,
         Mrliou_MRL_rate,
         Mrliou_MRL_rate_card_currency,
+        Mrliou_MRL_record_environment,
         Mrliou_MRL_sum_usage,
+        Mrliou_MRL_usage_problem,
     )
 
 REPORT_NAME = "Mrliou_MRL_Commerce_Report"
@@ -94,7 +103,9 @@ REPORT_VERSION = "1.0.0"
 
 ENV_SANDBOX = "sandbox"
 ENV_DL580 = "dl580"
-ENV_UNSPECIFIED = "unspecified"
+#: 直接取 Metering 的常數，不另寫一份字面值：兩處各寫一次就會漂移，
+#: 而「未指明」這個名字同時是加總維度的 key 與報告的環境名。
+ENV_UNSPECIFIED = USAGE_ENVIRONMENT_UNSPECIFIED
 KNOWN_ENVIRONMENTS = (ENV_SANDBOX, ENV_DL580, ENV_UNSPECIFIED)
 
 STATUS_PASS = "PASS"
@@ -218,6 +229,39 @@ def Mrliou_MRL_build_commerce_report(
             }
         )
 
+    # environment：每一筆用量自己說它在哪裡跑。與本次稽核宣告的 environment
+    # 不一致的列**逐筆**列成 failure，於是 global_claim 自動變 False。
+    # 加總維度已經帶上 environment（Mrliou_MRL_sum_usage），這裡再把「宣告
+    # 與事實不符」講出來——100 筆 sandbox 以 dl580 出報告，不能是 PASS。
+    # 已經被判為壞帳的列不重複列（InvalidUsageRecord 那邊已經指到它了）。
+    environment_counts: Dict[str, int] = {}
+    for index, record in enumerate(records, start=1):
+        if Mrliou_MRL_usage_problem(record) is not None:
+            continue
+        record_env = Mrliou_MRL_record_environment(record)
+        environment_counts[record_env] = environment_counts.get(record_env, 0) + 1
+        if record_env == env:
+            continue
+        failures.append(
+            {
+                "located": record.get("located") or f"usage-{index}",
+                "reason": "EnvironmentMismatch",
+                "detail": (
+                    f"用量紀錄的 environment={record_env!r} 與本次稽核宣告的 "
+                    f"environment={env!r} 不一致；"
+                    "沙盒用量不得被讀成 DL580 實機用量"
+                ),
+                "grant_state": None,
+            }
+        )
+    environments = [
+        {"environment": name, "records": count}
+        for name, count in sorted(environment_counts.items())
+    ]
+    environment_mismatch = sorted(
+        name for name in environment_counts if name != env
+    )
+
     # 費率表先整體驗一次：簽名屬於本權威、且宣告了幣別。任一不成立就整張
     # 費率表不採用——他方定的價與沒有幣別的數字都不是可請款的金額。
     # 這裡絕不讓例外逃出去：報告的合約是永不丟例外。
@@ -249,12 +293,14 @@ def Mrliou_MRL_build_commerce_report(
     amount_sum: Optional[Decimal] = Decimal(0) if rate_card_usable else None
 
     for axis in COMMERCE_AXES:
-        for (rec_axis, unit), qty in sorted(usage_totals.items()):
+        for (record_env, rec_axis, unit), qty in sorted(usage_totals.items()):
             if rec_axis != axis:
                 continue
             entry: Dict[str, Any] = {
                 "axis": axis,
                 "unit": unit,
+                # 哪個環境產生的用量，逐列講明：混環境不再被合成一個數字。
+                "environment": record_env,
                 "qty": str(qty),
             }
             if rate_card_usable and rate_card is not None:
@@ -321,6 +367,10 @@ def Mrliou_MRL_build_commerce_report(
         # 環境：沙盒結果不得被讀成 DL580 實機結果
         "environment": env,
         "environment_known": env in KNOWN_ENVIRONMENTS,
+        # 用量實際來自哪些環境，與宣告不符的有哪些。
+        # 局部觀測（sandbox）不得升格成全局結論（dl580）。
+        "environments": environments,
+        "environment_mismatch": environment_mismatch,
     }
 
 
@@ -350,6 +400,17 @@ def Mrliou_MRL_format_commerce_report(report: Mapping[str, Any]) -> str:
         f"{state}={grants.get(state, 0)}" for state in GRANT_STATES
     )
 
+    environments = report.get("environments") or []
+    if not environments:
+        usage_env_text = "無用量紀錄"
+    else:
+        usage_env_text = "  ".join(
+            f"{item['environment']}={item['records']}" for item in environments
+        )
+        mismatch = report.get("environment_mismatch") or []
+        if mismatch:
+            usage_env_text += f"（與宣告不符：{', '.join(mismatch)}）"
+
     if report.get("priced"):
         money = f"合計 {report.get('amount_total')} {report.get('currency')}"
     elif report.get("unpriced"):
@@ -370,6 +431,7 @@ def Mrliou_MRL_format_commerce_report(report: Mapping[str, Any]) -> str:
         f"  全局結論  : {claim}",
         f"  階段      : {phase}",
         f"  環境      : {env}",
+        f"  用量環境  : {usage_env_text}",
         f"  授權三態  : {grant_text}",
         f"  金額      : {money}",
         f"  簽名      : {report.get('origin_signature')}",
@@ -382,7 +444,8 @@ def Mrliou_MRL_format_commerce_report(report: Mapping[str, Any]) -> str:
         else:
             shown = f"{amount} {entry.get('currency') or ''}".strip()
         lines.append(
-            f"  用量      : {entry['axis']}/{entry['unit']}"
+            f"  用量      : [{entry.get('environment')}]"
+            f" {entry['axis']}/{entry['unit']}"
             f" × {entry['qty']} → {shown}"
         )
     ungranted = report.get("ungranted_pending_located") or []

@@ -86,10 +86,36 @@ git checkout -b feat/mrl-commerce-layer origin/main
 
 ```bash
 git remote add projection https://github.com/Mrliou/mrliouword-system
-git fetch projection main feat/mrl-commerce-layer
-git diff projection/main..projection/feat/mrl-commerce-layer > /tmp/mrl-stack.patch
+git fetch projection main transport/to-source/mrl-commerce-layer
+# 三個點，不是兩個點：從 fork point 起算
+git diff projection/main...projection/transport/to-source/mrl-commerce-layer \
+    > /tmp/mrl-stack.patch
+# 套之前先確認 patch 裡沒有任何刪除（LAW-2 NO_DELETE）
+grep -c '^deleted file mode' /tmp/mrl-stack.patch   # 必須是 0
 git apply --3way /tmp/mrl-stack.patch
 ```
+
+> **必須用三個點（`...`），而且分支名是 `transport/to-source/mrl-commerce-layer`。**
+>
+> 本節原本寫的是兩個點加 `feat/mrl-commerce-layer`，兩處都錯，而且錯在
+> 會刪歷史的方向上。實測（2026-12-05，projection main = `e2efec0`，
+> transport 分支 = `26e4154`）：
+>
+> | 指令 | 新增 | 刪除 | 修改 |
+> | --- | --- | --- | --- |
+> | `diff main..transport`（兩個點） | 168 | **21** | 75 |
+> | `diff main...transport`（三個點） | 173 | **0** | 66 |
+>
+> 兩個點會把「main 上有、分支上沒有」的檔案寫成刪除，套下去就是刪歷史。
+> 那 21 筆裡有 7 筆在 `docs/evidence/mrl-world-model-2026-09-10/`，
+> 包含 `MRL_MOTHER_AI_SOURCE_ORIGIN_CREATOR_DECLARATION_2026-09-10.md`
+> 與 `MRL_WORLD_MODEL_EXISTENCE_AND_PROVENANCE_2026-09-10.md`——
+> 正是擁有者明令不得刪除的來源與存在證據。三個點是 0 筆刪除。
+>
+> 分支名也要改：`feat/mrl-commerce-layer`（`59828c2`）相對 main 只有
+> 5 個檔的淨差異（SystemA 的 Identity／Provenance、一份 doc、一份 pattern），
+> **完全不含 SystemB 商業層**。照原文搬會以為搬完了，其實只搬到 SystemA
+> 的一部分。帶著整疊 SystemB 的是 `transport/to-source/mrl-commerce-layer`。
 
 > **用淨差異搬，不要逐 commit cherry-pick。**
 >
@@ -103,18 +129,41 @@ git apply --3way /tmp/mrl-stack.patch
 兩組測試都以 `unittest` 撰寫，**不需要 pytest 也能跑**：
 
 ```bash
-python3 modules/MRL_SystemB_CommerceLayer/tests/test_commerce_layer.py        # 48 passed
-cd modules/MRL_SystemA_ParticleLayer && python3 -m unittest discover -s tests  # 10 passed
+python3 modules/MRL_SystemB_CommerceLayer/tests/test_commerce_layer.py   # 68 passed
+cd modules/MRL_SystemA_ParticleLayer
+python3 -m unittest discover -s tests -p test_law_contract_regressions.py   # 14 passed
 cd -
 ```
+
+> **`-p` 不能省。** `tests/` 裡還有 `test_particle_layer.py`，它在模組
+> 最上層 `import pytest`。預設 pattern `test*.py` 會連它一起匯入，
+> **在沒有 pytest 的環境** discovery 就多一筆 ImportError：
+> `Ran 11 tests ... FAILED (errors=1)`（2026-12-05 實測，以 meta path
+> finder 攔掉 pytest 匯入模擬未安裝）。本節標題寫「不需要 pytest 也能跑」，
+> 所以指令必須限定到那個不依賴 pytest 的檔案。
+> 裝了 pytest 的環境兩種寫法都是 14 passed，看不出差別——這是「驗收素材
+> 繼承自己環境的盲點」的典型例子。
 
 另外確認：
 
 ```bash
 python3 -m compileall -q modules/MRL_SystemA_ParticleLayer modules/MRL_SystemB_CommerceLayer
 python3 -c "import modules.MRL_SystemB_CommerceLayer as b; print(len(b.__all__))"   # 53
-git diff --stat registry/system_registry.yaml registry/rules/naming_rules_v1.yaml  # 必須為空
+# 鎖定檔必須沒被動到。比對基準是 HEAD，而且 index 與 worktree 都要看。
+git diff --stat HEAD -- registry/system_registry.yaml registry/rules/naming_rules_v1.yaml
+git status --porcelain -- registry/system_registry.yaml registry/rules/naming_rules_v1.yaml
 ```
+
+> **基準必須是 `HEAD`，`--` 不能省。** 原本寫的
+> `git diff --stat <兩個路徑>` 比的是 **worktree vs index**，而上一步的
+> `git apply --3way` 會把變更 **stage 進 index**——於是 worktree 與 index
+> 一致，檢查印出空白，看起來「沒被動到」。
+> 2026-12-05 實測：在測試倉庫把 `registry/system_registry.yaml` 改成
+> `PHASE2_EXTERNAL_MAPPING` 並 `git add` 之後，
+> `git diff --stat registry/system_registry.yaml ...` 輸出空白，
+> 而 `git diff --stat HEAD -- ...` 輸出
+> `registry/system_registry.yaml | 2 +-`。
+> 一個會讓 `stable_locked` 的檔案被改了還通過的檢查，比沒有檢查更糟。
 
 ### 4. 更新 location 區段
 

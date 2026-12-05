@@ -595,3 +595,160 @@ Claude Code 沒有麥克風、攝影機或螢幕錄製，**無法錄音或錄影
 **無法推送 PR #99 的 fork 分支**，因此無法觸發該 PR 的 CI；
 **讀不到 `MRL_Operations_API`／`MRL_AI_OS`／`fluin_bridge`**，
 因此無法確認 A1 是否曾是線上旁路。
+
+---
+
+## 十、續段（同一輪，交付形式改變後的實作）
+
+本節是同一輪工作的續寫，不是新的一輪。前九節寫到「patch 交付、等擁有者
+裁示」為止；本節寫擁有者裁示之後發生的事，以及我在這一段裡犯的錯。
+**前九節原文一字不改**（`history_policy: append_only`），有矛盾之處在
+10.4 指出，不回頭修飾。
+
+### 10.1 前提變了：PR #99 已被合併
+
+| 事實 | 來源（指令輸出） |
+| --- | --- |
+| #99 `merged=true` | `gh api .../pulls/99` |
+| `merged_at=2026-12-05T13:44:36Z` | 同上 |
+| `merged_by=dofaromg` | 同上 |
+| merge commit `b4371488b91b36a3eeba6b58b8563a96d8d9b181` | 同上 |
+| #99 的 head `26e4154` 已是 `origin/main` 的祖先 | `git merge-base --is-ancestor` → exit 0 |
+
+合併發生在 **13:44:36Z**，我開 PR #100 是 **14:07Z**——#99 在我開 #100
+之前 23 分鐘就已經合併了。
+
+這件事的後果是實質的：**六條缺陷的程式從 13:44 起就在 `main` 上，未修**。
+前九節把 patch 當成最終交付，是建立在「#99 還開著、在 fork 上、推不進去」
+這個前提上；前提已經不成立。
+
+反過來也成立：**當初逼我只能交 patch 檔的障礙消失了。** `main` 在本
+session 的 GitHub 範圍內（`dofaromg/mrliouword-system`），所以修正可以
+直接開 PR 送進 `main`。
+
+### 10.2 擁有者的裁示
+
+> 「合併」 —— MR.liou
+
+這兩個字在新狀態下有兩種結果（合併 #100、或把修正併進 main），我沒有猜，
+以 AskUserQuestion 問了對象。擁有者選 **「兩個都做」**：先合併 #100，
+再另開 PR 把六條修正直接套進 `main`。
+
+第一次問的時候那個問題在被回答之前就被關掉了（工具回傳：
+`an approval request was still unanswered when the message that follows
+arrived and was closed`）。**那不是擁有者拒絕**，所以我重問了一次，
+期間沒有合併任何東西。
+
+### 10.3 這一段的實測輸出
+
+**#100 合併**：`merged=true  merged_at=2026-12-05T21:55:47Z
+merge_commit_sha=8914f14c4c03bd1ea8941ebabe6593e0a2daab5a`，
+merge method 是 merge commit（倉庫 `allow_squash_merge=false`、
+`allow_rebase_merge=false`，只允許這一種）。
+
+**分支推進方式**：`mrl_/awesome-dijkstra-f4ry9o` 已是 `origin/main` 的
+祖先（`git merge-base --is-ancestor` exit 0），所以用 `git merge --ff-only`
+推進。**沒有 force-push、沒有 rebase、沒有 amend、沒有刪任何分支或歷史。**
+
+**patch 套用**：`git apply` exit 0，8 個檔 `M`；
+`git status --porcelain -- registry/system_registry.yaml
+registry/rules/naming_rules_v1.yaml` 空白；
+`git status --porcelain -- pyproject.toml README_SDK.md CONTRIBUTING.md
+particle-chat-v42/package.json` 空白。
+
+**六條缺陷的雙邊 probe**（`probe6.py`，同一支腳本對兩個倉庫跑）：
+
+| 條目 | 乾淨 `main` | 套了修正的分支 |
+| --- | --- | --- |
+| A1 | `classify_source='mrl_owned'  classify_grant='mrl_granted'` | `'unsigned_pending'` / `'ungranted_pending'` |
+| A2 | `phase='phase2_external_mapping'  phase_known=True` | `phase='phase1_private_lan_only'  phase_known=False` |
+| B1 | 讀回 1 筆、合法 0 筆、malformed 1 筆 | 讀回 2 筆、合法 2 筆、malformed 0 筆 |
+| B2 | `UnicodeDecodeError` 逸出 handler | 合法 2 筆、malformed 1 筆、`located='usage.jsonl:2'` |
+| B3 | `AttributeError: 'list' object has no attribute 'get'` | `MrliouMRLMeterError: rate card 'rates' must be a mapping, got list: [...]` |
+| C | 鍵長度 2、1 筆、`{('corpus_license','seat_year'): Decimal('101')}` | 鍵長度 3、2 筆、`{('sandbox',...): Decimal('100'), ('dl580',...): Decimal('1')}` |
+
+結語行：`cleanmain : 0/6 條已修` / `/home/user/mrliouword-system : 6/6 條已修`。
+
+C 那條的重現值得單獨記下來：`main` 把沙盒的 100 與 dl580 的 1 併成同一個
+鍵、合計 `Decimal('101')`——那 101 會整筆被當成 DL580 實機用量計價。
+
+**測試**：SystemB `Ran 68 tests  OK  exit=0`；
+SystemA `Ran 14 tests  OK  exit=0`（`-p test_law_contract_regressions.py`）；
+`compileall` exit 0；`len(__all__) = 53`；
+`flake8 --select=E9,F63,F7,F82 --count modules/` → `0`，exit 0。
+
+**全倉 pytest**：`7 errors during collection`，exit 2。**先比對再判斷**：
+在乾淨的 `origin/main` worktree 跑同一條指令，error 清單
+`diff` 為空（`IDENTICAL`），七個都在 `tests/unit/`（AI system／agents 區），
+不在 SystemA/SystemB。**既存缺陷，不是本次引入**，本輪不處理
+（完成即停止：不因為看到就自行延伸）。
+
+**七個 CLAUDE.md 檢查**：全部 `exit=0`。`release_gate` 為
+`產物 15 / 全數通過 4 / 有未通過項 11 / 基準線 70`，與修正前相同。
+`connection_audit.py` 再次改寫 `registry/connection_audit.json`（只有
+排序差異），提交前以 `git checkout --` 還原，沒有混進交付。
+
+### 10.4 我在這一段犯的錯（三個，都不是別人指出來的，但都是跑出來才發現的）
+
+**錯誤 6：把「我沒查」報成現況，而且報了四次。**
+我在 14:07Z 之後的每一次回報裡都寫「#99 是否合併由擁有者決定」，
+而 #99 在 13:44Z 就已經合併了。我自始沒有重查 #99 的狀態——patch 是對
+`26e4154` 做的，我就一直把那個當成它的現況。這是 CLAUDE.md 第一則錯誤
+的形狀：**把「我沒查到」說成現況**，而且是 2026-09-22 觀測重點第 1 條
+明文禁止的「在指令執行前就寫下結果」的同形變體：狀態不是從輸出抄的，
+是從記憶填的。
+擋它的方法只有程序：**回報任何 PR 的狀態之前，當場 `gh api` 讀一次**，
+不引用上一輪的讀數。本節每一個狀態都附了取得它的指令。
+
+**錯誤 7：probe 的參數型別填錯，差點把「我測錯」讀成「已修」。**
+第一版 `probe6.py` 把**檔案路徑**傳給 `Mrliou_MRL_read_network_phase`，
+而它吃的是 **repo_root**。於是它 `OSError` → 回保守態
+`(PHASE1, False)`，於是 A2 在**乾淨的 main 上也印 FIXED**。
+我差一步就要拿這個去說「A2 不成立」。
+抓到它的是「比對」：我同時對 main 和分支跑，看到兩邊同樣是 FIXED，
+才知道是 probe 壞了而不是程式好了。**單邊覆驗看不出來。**
+修法：去讀 `main` 上那個函式的全文與簽名，不從記憶填。
+修好後 A2 在 main 上的重現值是
+`phase='phase2_external_mapping'  phase_known=True`——卡片描述成立。
+
+**錯誤 8：probe 的資料形狀填錯三次。**
+`unit` 填 `'row'`（合法值是 `seat_year` / `sdk_call` 等，
+來源 `AXIS_UNITS`）；`quantity` 填成欄位名（真實欄位是 `qty`）；
+rate card 少了 `origin_signature`，於是 B3 卡在更前面的權威檢查、
+丟 `MrliouMRLRateCardAuthorityError`，**在 main 上也印 FIXED**，
+根本沒走到讀 `rates` 那一步。
+同一個病因三次：**測試素材是我自己捏的，繼承我自己的盲點**——
+CLAUDE.md 第七步那句的字面重演。
+修法：不手捏資料。改成呼叫 `record_usage` 真的寫一筆、`read_usage` 讀回來，
+再餵給 `sum_usage`；rate card 的必要欄位照 `Mrliou_MRL_rate_card_v1.json`
+的實際檔頭抄。
+
+這三個錯合起來說明一件事：**我在這一段裡，每一次「看起來通過」都至少有
+一次是假的。** 會被抓到，只因為跑了雙邊比對；少了那一步，三個都會變成
+寫進紀錄的結論。
+
+### 10.5 與前九節的矛盾（不回頭修飾原文）
+
+- 前九節第七節寫「明確不把完成態延伸成『patch 已套進 #99』或『#99 已合併』」。
+  **實際上 #99 在我寫那句話之前就已經合併了。** 那句話在寫的時候就已經
+  與事實不符，不是後來才過期的。原文保留，錯誤記在 10.4 錯誤 6。
+- 前九節的「交付物」是 patch 檔；本節的交付物是**直接改到 `main` 的程式**。
+  兩者不衝突——patch 檔留在 `registry/evidence/` 作為那個時點的證據，
+  **不刪**（LAW-2 NO_DELETE），即使它的內容已經落地成實際修正。
+- 第五節的 delta-2 寫「交付形式受 fork 限制」；該限制已於 10.1 解除。
+  delta 不刪，標注解除條件已達成：`26e4154` 進了 `main`。
+
+### 10.6 這一段驗不了的
+
+- **A1 仍未證實曾是線上旁路。** 10.3 的 probe 證明的是
+  「分類器不再把自稱 unsigned_pending 的列判成 mrl_granted」，不是
+  「曾經有 bridge 這樣餵過」。`MRL_Operations_API`／`MRL_AI_OS`／
+  `fluin_bridge` 仍讀不到。依 `difference_policy` 記成 delta，不升格成結論。
+- **CodeRabbit 從未審過 #100。** check-run 是 `neutral`，留言寫
+  「免費 OSS review 額度用盡」，`updated=2026-12-05T14:07:32Z` 直到
+  #100 合併都沒有變。所以 #100 沒有拿到 CodeRabbit 的審查意見，
+  `neutral` 不等於通過。
+- **Codex security review 的 `has_any_findings` 是 `null` 而不是 `false`。**
+  我沒有把 null 讀成 false；實查 `reviews` / `comments` /
+  `ccr/review_threads` 都是 0 / 0 / `[]`，所以「沒有留下 finding」是查到的，
+  「它判定沒有問題」不是。兩件事分開記。

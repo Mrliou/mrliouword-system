@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -72,6 +73,12 @@ METER_NAME = "Mrliou_MRL_Metering"
 METER_VERSION = "1.0.0"
 
 DEFAULT_RATE_CARD = "Mrliou_MRL_rate_card_v1.json"
+
+#: 用量紀錄沒說自己在哪裡跑時用的環境名。與 Mrliou_MRL_Commerce_Report_v1 的
+#: ENV_UNSPECIFIED 同值（有測試盯著兩者相等，避免日後漂移）。
+#: Mrliou_MRL_record_usage 寫入時 environment 必填，所以缺這一欄的列不是本
+#: 模組寫出來的；不替它猜一個環境，歸「未指明」。
+USAGE_ENVIRONMENT_UNSPECIFIED = "unspecified"
 
 #: 每條軸的合法計量單位。單位是合約語言，不得臨時發明——報價、對帳與
 #: 稽核報告三邊都引用同一組名字，才對得上。
@@ -170,6 +177,26 @@ def Mrliou_MRL_validate_unit(axis: str, unit: str) -> None:
         )
 
 
+def _Mrliou_MRL_needs_newline_separator(path: Path) -> bool:
+    """帳本檔尾缺換行時回 True（上一次寫入中斷留下的半行）。
+
+    只讀最後一個位元組，不讀整檔、不改寫任何既有內容。檔案不存在或為空
+    一律回 False——那時直接寫第一行就是對的。
+    """
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return False
+    if size == 0:
+        return False
+    try:
+        with path.open("rb") as probe:
+            probe.seek(-1, os.SEEK_END)
+            return probe.read(1) != b"\n"
+    except OSError:
+        return False
+
+
 def Mrliou_MRL_record_usage(
     ledger_path: Any,
     grantee: str,
@@ -184,7 +211,9 @@ def Mrliou_MRL_record_usage(
     environment 必填，與 Mrliou_MRL_Law2_Report_v1 同一個理由：沙盒跑出來的
     用量不得被讀成 DL580 實機的用量。呼叫端必須明講自己在哪裡跑。
 
-    只 append，不讀既有內容、不重寫、不刪除（LAW-2）。
+    只 append、不重寫、不刪除（LAW-2）。唯一會讀的是檔案的最後一個位元組：
+    上一次寫入中斷會留下沒有換行的半行，不先補分隔符就 append，這一筆會被
+    黏進那條壞行而靜默消失（見 _Mrliou_MRL_needs_newline_separator）。
     """
     Mrliou_MRL_validate_unit(axis, unit)
     if not str(grantee).strip():
@@ -221,12 +250,18 @@ def Mrliou_MRL_record_usage(
 
     path = Path(ledger_path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    # allow_nan=False 是第二道防線：萬一上面的檢查被繞過，寧可寫入失敗
+    # 也不要讓一行非法 JSON 永久留在帳本裡。
+    line = json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n"
     with path.open("a", encoding="utf-8") as handle:
-        # allow_nan=False 是第二道防線：萬一上面的檢查被繞過，寧可寫入失敗
-        # 也不要讓一行非法 JSON 永久留在帳本裡。
-        handle.write(
-            json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n"
-        )
+        # 上一次寫入若中途斷掉，檔尾會沒有換行。直接 append 會把這一筆黏進
+        # 那條壞行裡：read_usage 只產出一筆 malformed，sum_usage 是空的——
+        # 這一筆真實用量靜默消失了，而 record_usage 還回報成功。
+        # 所以先補一個分隔換行。只補分隔符、只 append，絕不改寫既有的壞
+        # 位元組（LAW-2 append-only，壞行留在原處讓報告指得回去）。
+        if _Mrliou_MRL_needs_newline_separator(path):
+            handle.write("\n")
+        handle.write(line)
     return record
 
 
@@ -235,13 +270,31 @@ def Mrliou_MRL_read_usage(ledger_path: Any) -> Iterator[Dict[str, Any]]:
 
     壞行（寫入中途斷電之類）原樣回報成一筆 malformed 紀錄，不靜默跳過——
     跳過就等於讓帳本看起來是完整的。
+
+    「壞行」同時涵蓋**不合法 JSON** 與**不合法 UTF-8**。後者需要二進位讀入
+    再逐行自己 decode：text mode 下 UnicodeDecodeError 會在取下一行時丟出，
+    一筆截斷的中文就足以讓整份報告失敗。
     """
     path = Path(ledger_path)
     if not path.exists():
         return
-    with path.open("r", encoding="utf-8") as handle:
-        for lineno, line in enumerate(handle, start=1):
-            text = line.strip()
+    # 二進位讀、逐行自己 decode。text mode 的 `for line in handle` 會在
+    # **取下一行時**就丟 UnicodeDecodeError，到不了下面的 handler，於是整個
+    # 產生器、以及消費它的 Mrliou_MRL_build_commerce_report 一起爆掉。
+    # 寫入端 ensure_ascii=False，所以中文 grantee／note 本來就是多位元組，
+    # append 在字元中途斷掉就會留下這種行；帳本 append-only，壞位元組會一直
+    # 在裡面，之後每次讀都失敗。壞行要被看見，不是讓報告消失。
+    with path.open("rb") as handle:
+        for lineno, raw in enumerate(handle, start=1):
+            try:
+                text = raw.decode("utf-8").strip()
+            except UnicodeDecodeError as exc:
+                yield {
+                    "malformed": True,
+                    "located": f"{path.name}:{lineno}",
+                    "detail": f"invalid utf-8: {exc}",
+                }
+                continue
             if not text:
                 continue
             try:
@@ -290,14 +343,31 @@ def Mrliou_MRL_rate(
     費率表交付時所有單價都是 null（權利人還沒填），所以在填價之前任何對帳
     嘗試都會明確失敗，而不是算出一張全部免費的帳單。
 
-    取價前先驗兩件事，缺一不可：
+    取價前先驗三件事，缺一不可：
     - 費率表的簽名屬於本權威（否則第三方就替本權威定了價）
     - 費率表宣告了幣別（否則算出來的數字無法據以請款）
+    - `rates` 是 mapping（結構壞掉的費率表整張不採用，丟
+      MrliouMRLMeterError 而不是讓 AttributeError 逃出去）
     """
     Mrliou_MRL_assert_rate_card_authority(rate_card)
     Mrliou_MRL_rate_card_currency(rate_card)
     Mrliou_MRL_validate_unit(axis, unit)
-    rates = rate_card.get("rates") or {}
+    rates = rate_card.get("rates")
+    if rates is None:
+        rates = {}
+    if not isinstance(rates, Mapping):
+        # `rates` 是 truthy 的非 mapping（例如 [1]）時，原本的
+        # `rate_card.get("rates") or {}` 會原樣留下它，下一行 .get() 就丟
+        # AttributeError。AttributeError 不是 MrliouMRLCommerceError 的子類，
+        # 會逃出 Mrliou_MRL_build_commerce_report 的 except，把報告「永不丟
+        # 例外」的合約打破。費率表結構壞掉是**整張表**不可採用，所以丟
+        # typed 例外，讓報告把它列成 rate_card 的一筆 failure。
+        # 這裡刻意不把報告的 except 放寬去吞 AttributeError——那會連真正的
+        # 程式錯誤一起吞掉。
+        raise MrliouMRLMeterError(
+            "rate card 'rates' must be a mapping, got "
+            f"{type(rates).__name__}: {rates!r}"
+        )
     axis_rates = rates.get(axis)
     if not isinstance(axis_rates, Mapping) or unit not in axis_rates:
         raise MrliouMRLUnpricedUnitError(
@@ -354,6 +424,17 @@ def Mrliou_MRL_usage_problem(record: Mapping[str, Any]) -> Optional[str]:
         return str(exc)
     if quantity < 0:
         return f"qty must not be negative, got {qty!r}"
+    # environment 可以沒有（舊格式／手改的列，歸「未指明」交由報告點出），
+    # 但**填了就必須是非空字串**——寫入端的規則就是這樣，讀入端放寬會讓
+    # environment=5 之類的值混進加總維度。
+    environment = record.get("environment")
+    if environment is not None and (
+        not isinstance(environment, str) or not environment.strip()
+    ):
+        return (
+            "environment must be a non-empty string, "
+            f"got {environment!r}"
+        )
     return None
 
 
@@ -374,19 +455,44 @@ def Mrliou_MRL_invalid_usage(
     return problems
 
 
+def Mrliou_MRL_record_environment(record: Mapping[str, Any]) -> str:
+    """這一筆用量紀錄說自己在哪裡跑；沒說就回 USAGE_ENVIRONMENT_UNSPECIFIED。
+
+    Mrliou_MRL_record_usage 寫入時 environment 必填，所以缺這一欄的列不是本
+    模組寫出來的（舊格式或手改）。這裡不替它猜一個環境，也不把它丟掉：
+    歸「未指明」，讓報告把「宣告 dl580、實際未指明」這件事講出來。
+    """
+    value = record.get("environment")
+    if value is None:
+        return USAGE_ENVIRONMENT_UNSPECIFIED
+    text = str(value).strip()
+    return text or USAGE_ENVIRONMENT_UNSPECIFIED
+
+
 def Mrliou_MRL_sum_usage(
     records: Iterable[Mapping[str, Any]],
-) -> Dict[Tuple[str, str], Decimal]:
-    """把合法的用量按 (axis, unit) 加總，全程 Decimal。
+) -> Dict[Tuple[str, str, str], Decimal]:
+    """把合法的用量按 (environment, axis, unit) 加總，全程 Decimal。
+
+    environment 進 key（本次修掉的缺陷）：原本只以 (axis, unit) 加總，於是
+    100 筆 sandbox + 1 筆 dl580 會合成一個 101，報告再以單一 environment
+    字串宣告，整批模擬用量就被按實機計價，而 global_claim 仍是 True——
+    報告不透露絕大多數用量是模擬的。那打掉了 Mrliou_MRL_record_usage 強制
+    要 environment 的理由：「沙盒跑出來的用量不得被讀成 DL580 實機的用量」。
 
     有問題的列不計入，但**不被丟掉**：用 Mrliou_MRL_invalid_usage 取得它們，
-    或直接看 Mrliou_MRL_Commerce_Report_v1 的報告——它會把每一筆逐一列出。
+    或直接看 Mrliou_MRL_Commerce_Report_v1 的報告——它會把每一筆逐一列出，
+    並把 environment 與宣告不符的列逐筆列成 failure。
     """
-    totals: Dict[Tuple[str, str], Decimal] = {}
+    totals: Dict[Tuple[str, str, str], Decimal] = {}
     for record in records:
         if Mrliou_MRL_usage_problem(record) is not None:
             continue
-        key = (str(record["axis"]), str(record["unit"]))
+        key = (
+            Mrliou_MRL_record_environment(record),
+            str(record["axis"]),
+            str(record["unit"]),
+        )
         quantity = Mrliou_MRL_to_decimal(record.get("qty"), "qty")
         totals[key] = totals.get(key, Decimal(0)) + quantity
     return totals
