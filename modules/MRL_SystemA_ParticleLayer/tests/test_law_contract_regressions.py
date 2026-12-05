@@ -26,6 +26,10 @@ from Mrliou_MRL_Law2_Report_v1 import (  # noqa: E402
     Mrliou_MRL_build_law2_report as build_report,
 )
 from Mrliou_MRL_Provenance_v1 import (  # noqa: E402
+    FOREIGN_MARKED,
+    MRL_OWNED,
+    UNSIGNED_PENDING,
+    Mrliou_MRL_classify_source,
     Mrliou_MRL_classify_source as classify,
 )
 
@@ -148,6 +152,83 @@ class LawContractRegressions(unittest.TestCase):
             self.assertTrue(report["global_claim"])
             self.assertEqual(report["provenance"]["mrl_owned"], len(particles))
             self.assertEqual(rows, original)
+
+
+class Pr99UnsignedSourceNotLaundered(unittest.TestCase):
+    """A1：未簽名的第三方來源不得因 LAW-0 的簽名而被升格成自有。
+
+    UnifiedParticle.source_provenance 記住「來源本來有沒有簽名」，但
+    to_mrl() 就是 asdict()，而粒子的 origin_signature 恆為 MrLiouWord。
+    分類器若只讀 ORIGIN_KEYS，envelope 就會被判成 mrl_owned。
+    """
+
+    def test_envelope_of_an_unsigned_row_stays_unsigned_pending(self):
+        row = {"id": "u-1", "name": "third party"}
+        self.assertEqual(Mrliou_MRL_classify_source(row), UNSIGNED_PENDING)
+
+        particle = PersonaAdapter().to_unified(row)
+        self.assertEqual(particle.source_provenance, UNSIGNED_PENDING)
+
+        envelope = particle.to_mrl()
+        # LAW-0：粒子的簽名確實是 MrLiouWord，一個字都不改
+        self.assertEqual(envelope["origin_signature"], "MrLiouWord")
+        # 但來源的出身沒有被抹掉，分類器也讀到了
+        self.assertEqual(envelope["source_provenance"], UNSIGNED_PENDING)
+        self.assertEqual(Mrliou_MRL_classify_source(envelope), UNSIGNED_PENDING)
+
+    def test_signed_row_is_still_own_authority(self):
+        for spelling in ("MrLiouWord", "MRL", "Mr.liou", "mrliou"):
+            with self.subTest(spelling=spelling):
+                row = {"id": "s-1", "origin": spelling}
+                particle = PersonaAdapter().to_unified(row)
+                self.assertEqual(particle.source_provenance, MRL_OWNED)
+                self.assertEqual(
+                    Mrliou_MRL_classify_source(particle.to_mrl()), MRL_OWNED
+                )
+
+    def test_declared_provenance_only_tightens(self):
+        # 自己寫 mrl_owned 不得升格
+        self.assertEqual(
+            Mrliou_MRL_classify_source(
+                {"id": "u", "source_provenance": MRL_OWNED}
+            ),
+            UNSIGNED_PENDING,
+        )
+        # 他方簽名 + 宣告自有 → 仍是他方
+        self.assertEqual(
+            Mrliou_MRL_classify_source(
+                {"id": "u", "origin": "SomeOtherVendor",
+                 "source_provenance": MRL_OWNED}
+            ),
+            FOREIGN_MARKED,
+        )
+        # 認不出來的宣告歸「待找回」，不指控第三方
+        self.assertEqual(
+            Mrliou_MRL_classify_source(
+                {"id": "u", "origin": "MRL", "source_provenance": "typo"}
+            ),
+            UNSIGNED_PENDING,
+        )
+        # 空字串／空白視為沒有宣告，行為不變
+        for blank in ("", "   "):
+            self.assertEqual(
+                Mrliou_MRL_classify_source(
+                    {"id": "u", "origin": "MRL", "source_provenance": blank}
+                ),
+                MRL_OWNED,
+            )
+
+    def test_law2_roundtrip_is_unaffected(self):
+        """多讀一欄不得破壞可逆往返：from_unified 回的是原列。"""
+        for row in (
+            {"id": "u-1", "name": "third party"},
+            {"id": "s-1", "origin": "MRL"},
+        ):
+            with self.subTest(row=row):
+                adapter = PersonaAdapter()
+                original = deepcopy(row)
+                self.assertTrue(adapter.roundtrip_check(row))
+                self.assertEqual(row, original)  # 只讀不改
 
 
 if __name__ == "__main__":

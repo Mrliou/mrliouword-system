@@ -148,10 +148,31 @@ principle:
 | 成熟度 | **部分可交付，資料庫側待建** |
 | 階段 | Phase 1（這條軸天生適合 Phase 1——它本來就不對外） |
 
-可交付：`deploy/docker-compose.yml`（Next.js / API GW / pgvector / Redis /
-MinIO / Authentik / Caddy）、`deploy/init-db.sql`（**真實 schema，7 張表**，
-含 `embedding VECTOR(1536)` 與 ivfflat cosine 索引）、
+可交付：`deploy/docker-compose.yml`、`deploy/init-db.sql`（**真實 schema，
+7 張表**，含 `embedding VECTOR(1536)` 與 ivfflat cosine 索引）、
 `cloudflare/*` 三支 Worker 的自動部署 workflow、C 語言本地 server。
+
+`deploy/docker-compose.yml` 裡**只有拉現成 image 的服務起得來**：
+pgvector（`pgvector/pgvector:pg16`）、Redis、MinIO、Authentik。
+
+Caddy 用的是現成 image（`caddy:2-alpine`），但**不在「起得來」那一列**：
+它的 `depends_on`（compose L64-66）指著下面那兩個缺 Dockerfile 的服務
+——`mrliouai-control-center` 與 `mrl-api-gateway`——所以 `docker compose up`
+會先去 build 它們、在那裡失敗，Caddy 不會起來。要單獨起它得明確指定服務
+並略過相依（例如 `docker compose up --no-deps caddy`），而且那樣起來的
+Caddy 後面沒有可代理的上游。初版把 Caddy 寫進可起清單，是我漏讀了
+`depends_on`。
+另外兩個服務**待建，起不來**——它們是 `build:` 而不是 `image:`，而指定的
+Dockerfile 在倉庫裡不存在（`find . -name 'Dockerfile*'` 零命中）：
+
+| compose 服務 | 指向 | 檔案是否存在 |
+| --- | --- | --- |
+| Next.js（compose L72-74） | `deploy/Dockerfile.nextjs` | **不存在** |
+| API Gateway（compose L106-108） | `deploy/Dockerfile.gateway` | **不存在** |
+
+所以這條軸的「整套可落地」目前是**部分**：資料與認證層可起，
+應用層與閘道層的 image 還沒有建置檔。照實寫出來，不把 compose 檔的存在
+當成那兩個元件可交付。
 
 **必須照實說的待建**：LAW-1 宣稱「DL580 上的 PostgreSQL 是權威持久層」，但
 倉庫內**沒有任何 PostgreSQL 連線程式**（零個 `psycopg`／`asyncpg`／

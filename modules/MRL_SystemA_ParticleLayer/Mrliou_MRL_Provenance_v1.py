@@ -32,7 +32,7 @@ core/ai_world_particle_personality_registry.json 用的鍵是 `origin`，
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Optional, Tuple
+from typing import Any, Dict, Mapping, Optional, Tuple
 
 try:  # 套件內匯入（從母體 import modules.MRL_SystemA_ParticleLayer 時）
     from .Mrliou_MRL_Identity_v1 import (
@@ -56,11 +56,13 @@ __all__ = [
     "FOREIGN_MARKED",
     "MRL_OWNED",
     "ORIGIN_KEYS",
+    "PROVENANCE_KEY",
     "ORIGIN_SIGNATURE",
     "PROVENANCE_STATES",
     "RESERVED_NAMES",
     "UNSIGNED_PENDING",
     "Mrliou_MRL_classify_source",
+    "Mrliou_MRL_declared_provenance",
     "Mrliou_MRL_is_foreign",
     "Mrliou_MRL_is_own_authority",
     "Mrliou_MRL_locate",
@@ -79,6 +81,56 @@ UNSIGNED_PENDING = "unsigned_pending"
 
 #: 三態的固定順序，報告統計依此輸出，不隨 dict 插入順序漂移。
 PROVENANCE_STATES: Tuple[str, ...] = (MRL_OWNED, FOREIGN_MARKED, UNSIGNED_PENDING)
+
+#: 粒子 envelope 上「來源本來有沒有簽名」那一欄的鍵名
+#: （UnifiedParticle.source_provenance）。
+PROVENANCE_KEY = "source_provenance"
+
+#: 三態的嚴格度，數字越大越保守。宣告的出身只能讓判定**更保守**，
+#: 永遠不能放寬——否則在列上寫 source_provenance="mrl_owned" 就能自助升格。
+_STRICTNESS: Dict[str, int] = {
+    MRL_OWNED: 0,
+    UNSIGNED_PENDING: 1,
+    FOREIGN_MARKED: 2,
+}
+
+
+def Mrliou_MRL_declared_provenance(row: Mapping[str, Any]) -> Optional[str]:
+    """讀出這一列**自己宣告**的來源出身；沒有宣告時回 None。
+
+    為什麼需要它（本次修掉的權威旁路）：
+        UnifiedParticle 多了一欄 source_provenance 記住「來源本來有沒有
+        簽名」，但 to_mrl() 就是 asdict()，而粒子的 origin_signature 依
+        LAW-0 恆為 MrLiouWord。於是 to_unified(未簽名列).to_mrl() 產出的
+        envelope 再餵回分類器時，分類器只讀 ORIGIN_KEYS，看到
+        origin_signature=MrLiouWord 就判成 mrl_owned / mrl_granted——
+        那一欄寫了卻沒有人讀，未簽名的第三方來源就被洗成 MRL 權威。
+
+    所以分類器必須讀這一欄，而且**只能用來收緊**：
+        宣告 unsigned_pending / foreign_marked → 採用（更保守）
+        宣告 mrl_owned                        → 不加分，仍看實際簽名
+        認不出來的值                          → 歸 unsigned_pending
+
+    最後一條刻意不判成他方：一個拼錯的狀態名裡沒有任何人的名字，說它是
+    「別人的簽名」就是在無憑據下指控第三方。依喚醒規則，看不到的歸
+    「待找回」，不歸「不存在」，也不得逕自升格為自有。
+
+    origin_signature 一個字都不動（LAW-0），這裡只是另讀一欄事實。
+    """
+    value = row.get(PROVENANCE_KEY)
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if text in PROVENANCE_STATES:
+        return text
+    return UNSIGNED_PENDING
+
+
+def Mrliou_MRL_strictest_provenance(*states: str) -> str:
+    """回傳數個三態裡最保守的那一個。未知狀態視為 unsigned_pending。"""
+    return max(states, key=lambda s: _STRICTNESS.get(s, _STRICTNESS[UNSIGNED_PENDING]))
 
 
 def Mrliou_MRL_source_signature_values(row: Mapping[str, Any]) -> Tuple[Any, ...]:
@@ -152,6 +204,11 @@ def Mrliou_MRL_classify_source(row: Mapping[str, Any]) -> str:
     origin_signature="SomeOtherVendor"）。矛盾即他方：寧可擋下來讓人確認，
     也不要讓一半是他方的列被當成 MRL 自有。
 
+    另外讀這一列自己宣告的 source_provenance（見
+    Mrliou_MRL_declared_provenance）：宣告只能讓判定更保守，不能放寬。
+    這一步是必要的——粒子 envelope 的 origin_signature 依 LAW-0 恆為
+    MrLiouWord，少了這一步，未簽名來源轉出的 envelope 會被判成自有。
+
     「屬於本權威」走 Mrliou_MRL_Identity_v1 的別名集，不是字面相等：
     mrliou = mrliouword = MRL = Mr.liou 是同一個權威（依
     .mrliou/authority-lock.json 的 reserved_names）。改成字面相等會讓簽
@@ -160,10 +217,19 @@ def Mrliou_MRL_classify_source(row: Mapping[str, Any]) -> str:
     """
     values = Mrliou_MRL_source_signature_values(row)
     if not values:
-        return UNSIGNED_PENDING
-    if all(Mrliou_MRL_is_own_authority(value) for value in values):
-        return MRL_OWNED
-    return FOREIGN_MARKED
+        inferred = UNSIGNED_PENDING
+    elif all(Mrliou_MRL_is_own_authority(value) for value in values):
+        inferred = MRL_OWNED
+    else:
+        inferred = FOREIGN_MARKED
+
+    # 這一列自己宣告的出身（source_provenance）只能收緊，不能放寬。
+    # 少了這一步，to_unified(未簽名列).to_mrl() 的 envelope 會因為
+    # origin_signature 恆為 MrLiouWord（LAW-0）而被判成 mrl_owned。
+    declared = Mrliou_MRL_declared_provenance(row)
+    if declared is None:
+        return inferred
+    return Mrliou_MRL_strictest_provenance(inferred, declared)
 
 
 def Mrliou_MRL_is_foreign(row: Mapping[str, Any]) -> bool:
