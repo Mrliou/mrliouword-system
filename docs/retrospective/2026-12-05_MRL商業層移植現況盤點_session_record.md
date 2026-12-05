@@ -105,3 +105,80 @@ git diff --diff-filter=D --name-only origin/main -- .   → 0 行
 投影是源頭的 fork（`fork: true`，`parent`/`source` 皆為源頭）。
 路線 B：在 DL580 上另開新 clone 推分支到源頭 —— **需先在實機建立 GitHub 推送憑證**。
 兩條路的完整指令見 `docs/commerce/Mrliou_MRL_移植到源頭_DL580執行指引_v1.md`。
+
+---
+
+## 追記（2026-12-05，同日稍晚）—— 源頭 PR 已開成
+
+**上面「本 session 無法在源頭開 PR」這句話只對一半，在此更正（依 append_only，不改寫原文）。**
+
+### 誤判與更正
+
+原先判定源頭掛不進來、因此只能在 DL580 實機做。實際以 `add_repo` 測試
+（`owner=dofaromg`、`repo=mrliouword-system`、`access=push`），回覆為：
+
+> a different repository named "mrliouword-system" (mrliou/mrliouword-system) is already
+> attached to this session, and this environment checks every repository out at `<cwd>/<name>`,
+> so the two would share one directory. Same-named repositories from different owners can't
+> share a session; start a new session with dofaromg/mrliouword-system as a source.
+> **(This is a checkout-layout limit, not an access problem.)**
+
+→ **是簽出目錄撞名，不是沒有權限。** 出路寫在拒絕訊息裡：開一個以源頭為 source 的新 session。
+原先把它當成「權限阻斷」並推導出「只能在 DL580 做」，是**判斷錯誤**。
+
+### 實際執行
+
+以 `create_session` 建立 `session_019xu5EwEvGzS2YDyboZ7zKz`，`source_url` =
+`https://github.com/dofaromg/mrliouword-system.git`，任務只有一件：開跨 fork PR。
+邊界（LAW-2 NO_DELETE、不動兩個 `stable_locked` registry 檔、不動既有 MIT 宣告、
+不 rebase／不 amend／不 force-push、不得合併、不碰投影既有 PR、數字只能從輸出抄）
+全部寫進該 session 的 prompt。
+
+### 結果
+
+**源頭 PR：`dofaromg/mrliouword-system` #99**
+`https://github.com/dofaromg/mrliouword-system/pull/99`
+
+| 項目 | 實測值 |
+|---|---|
+| head | `Mrliou:transport/to-source/mrl-commerce-layer` = `26e4154f2e9484d8868ecd85e6cdbf0dcb02aefb` |
+| base | `dofaromg:main` |
+| 祖先判定 | `ANCESTOR_YES` |
+| 檔數 | 25 |
+| 狀態分組 | `added: 20`、`modified: 5`；**`removed` key 不存在 → 刪除檔案 0** |
+| 行數 | +4399 / −20（20 行刪除全在那 5 個修改檔內，非刪檔） |
+| mergeable_state | `unstable`（無衝突，非 dirty） |
+| 源頭 CI | 綠（CodeRabbit 當時仍在執行中） |
+
+### 過程中的假陰性（記錄下來以免重犯）
+
+第一次 `git merge-base --is-ancestor 49cb02b origin/main` 回 **`ANCESTOR_NO`**。
+原因是**淺層 clone 缺物件**：`git cat-file -t 49cb02b` 找不到該 commit。
+`git fetch --unshallow` 之後重判為 **`ANCESTOR_YES`**。
+第一次的輸出未被當成結論 —— 先查為什麼，再重跑。
+
+### 未改動的事項（維持擁有者裁定）
+
+- **未合併 PR #99** —— 合併是擁有者的決定。
+- 未推送任何 commit；`26e4154` 未被改寫；
+  `transport/to-source/mrl-commerce-layer` 仍是 SystemB 商業層的唯一載體，SHA 不變。
+- 未碰投影端 PR #20、#19，未碰 `feat/mrl-commerce-layer`。
+- 兩個 `registry/patterns/` 條目的 `location.in_source_of_truth` 維持 `true` 未動；
+  `landed_via.pull_request` 仍為 `pending`（待 PR #99 合併後才填入真正編號）。
+- 環境 setup script 欄位仍未更動。
+
+### 數字出處標註
+
+上表數字取自 `session_019xu5EwEvGzS2YDyboZ7zKz` 的指令輸出，
+**非本 session 自行量測** —— 本 session 對 `api.github.com/repos/dofaromg/...`
+實測回 **HTTP 403**（「GitHub access to this repository is not enabled for this session」）。
+若需獨立複核，PR #99 頁面上的檔數與 diff 即為同一組數字。
+
+### 剩餘待擁有者裁定
+
+1. PR #99 是否合併。
+2. 合併後收尾：兩個 `registry/patterns/` 條目的 `landed_via.pull_request`
+   由 `pending` 改為 `99`，`carrier_*` 三欄標成歷史紀錄（**不刪**）。
+3. 投影端 PR #28 的走法（docs-only 合／授權改寫既有 Python 解 #22 衝突／維持 open）。
+4. `tools/dl580/MRL_DL580_LocalDeploy_VisualParticle_20260514.ps1` 謄本確認，
+   確認後才提議更換環境 setup script 欄位。
