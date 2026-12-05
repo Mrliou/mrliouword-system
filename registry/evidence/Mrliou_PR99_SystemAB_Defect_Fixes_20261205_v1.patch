@@ -1,0 +1,1321 @@
+diff --git "a/docs/commerce/Mrliou_MRL_\345\225\206\346\245\255\346\250\241\345\274\217_v1.md" "b/docs/commerce/Mrliou_MRL_\345\225\206\346\245\255\346\250\241\345\274\217_v1.md"
+index a59384c..cb73e3a 100644
+--- "a/docs/commerce/Mrliou_MRL_\345\225\206\346\245\255\346\250\241\345\274\217_v1.md"
++++ "b/docs/commerce/Mrliou_MRL_\345\225\206\346\245\255\346\250\241\345\274\217_v1.md"
+@@ -148,11 +148,24 @@ principle:
+ | 成熟度 | **部分可交付，資料庫側待建** |
+ | 階段 | Phase 1（這條軸天生適合 Phase 1——它本來就不對外） |
+ 
+-可交付：`deploy/docker-compose.yml`（Next.js / API GW / pgvector / Redis /
+-MinIO / Authentik / Caddy）、`deploy/init-db.sql`（**真實 schema，7 張表**，
+-含 `embedding VECTOR(1536)` 與 ivfflat cosine 索引）、
++可交付：`deploy/docker-compose.yml`、`deploy/init-db.sql`（**真實 schema，
++7 張表**，含 `embedding VECTOR(1536)` 與 ivfflat cosine 索引）、
+ `cloudflare/*` 三支 Worker 的自動部署 workflow、C 語言本地 server。
+ 
++`deploy/docker-compose.yml` 裡**只有拉現成 image 的服務起得來**：
++pgvector（`pgvector/pgvector:pg16`）、Redis、MinIO、Authentik、Caddy。
++另外兩個服務**待建，起不來**——它們是 `build:` 而不是 `image:`，而指定的
++Dockerfile 在倉庫裡不存在（`find . -name 'Dockerfile*'` 零命中）：
++
++| compose 服務 | 指向 | 檔案是否存在 |
++| --- | --- | --- |
++| Next.js（compose L72-74） | `deploy/Dockerfile.nextjs` | **不存在** |
++| API Gateway（compose L106-108） | `deploy/Dockerfile.gateway` | **不存在** |
++
++所以這條軸的「整套可落地」目前是**部分**：資料與認證層可起，
++應用層與閘道層的 image 還沒有建置檔。照實寫出來，不把 compose 檔的存在
++當成那兩個元件可交付。
++
+ **必須照實說的待建**：LAW-1 宣稱「DL580 上的 PostgreSQL 是權威持久層」，但
+ 倉庫內**沒有任何 PostgreSQL 連線程式**（零個 `psycopg`／`asyncpg`／
+ `sqlalchemy`），LAW-1 所指的三張 System A 表（`mrl_persona`／`mrl_memory`／
+diff --git "a/docs/commerce/Mrliou_MRL_\347\247\273\346\244\215\345\210\260\346\272\220\351\240\255_v1.md" "b/docs/commerce/Mrliou_MRL_\347\247\273\346\244\215\345\210\260\346\272\220\351\240\255_v1.md"
+index 0d2a29c..d72db6d 100644
+--- "a/docs/commerce/Mrliou_MRL_\347\247\273\346\244\215\345\210\260\346\272\220\351\240\255_v1.md"
++++ "b/docs/commerce/Mrliou_MRL_\347\247\273\346\244\215\345\210\260\346\272\220\351\240\255_v1.md"
+@@ -86,11 +86,37 @@ git checkout -b feat/mrl-commerce-layer origin/main
+ 
+ ```bash
+ git remote add projection https://github.com/Mrliou/mrliouword-system
+-git fetch projection main feat/mrl-commerce-layer
+-git diff projection/main..projection/feat/mrl-commerce-layer > /tmp/mrl-stack.patch
++git fetch projection main transport/to-source/mrl-commerce-layer
++# 三個點，不是兩個點：從 fork point 起算
++git diff projection/main...projection/transport/to-source/mrl-commerce-layer \
++    > /tmp/mrl-stack.patch
++# 套之前先確認 patch 裡沒有任何刪除（LAW-2 NO_DELETE）
++grep -c '^deleted file mode' /tmp/mrl-stack.patch   # 必須是 0
+ git apply --3way /tmp/mrl-stack.patch
+ ```
+ 
++> **必須用三個點（`...`），而且分支名是 `transport/to-source/mrl-commerce-layer`。**
++>
++> 本節原本寫的是兩個點加 `feat/mrl-commerce-layer`，兩處都錯，而且錯在
++> 會刪歷史的方向上。實測（2026-12-05，projection main = `e2efec0`，
++> transport 分支 = `26e4154`）：
++>
++> | 指令 | 新增 | 刪除 | 修改 |
++> | --- | --- | --- | --- |
++> | `diff main..transport`（兩個點） | 168 | **21** | 75 |
++> | `diff main...transport`（三個點） | 173 | **0** | 66 |
++>
++> 兩個點會把「main 上有、分支上沒有」的檔案寫成刪除，套下去就是刪歷史。
++> 那 21 筆裡有 7 筆在 `docs/evidence/mrl-world-model-2026-09-10/`，
++> 包含 `MRL_MOTHER_AI_SOURCE_ORIGIN_CREATOR_DECLARATION_2026-09-10.md`
++> 與 `MRL_WORLD_MODEL_EXISTENCE_AND_PROVENANCE_2026-09-10.md`——
++> 正是擁有者明令不得刪除的來源與存在證據。三個點是 0 筆刪除。
++>
++> 分支名也要改：`feat/mrl-commerce-layer`（`59828c2`）相對 main 只有
++> 5 個檔的淨差異（SystemA 的 Identity／Provenance、一份 doc、一份 pattern），
++> **完全不含 SystemB 商業層**。照原文搬會以為搬完了，其實只搬到 SystemA
++> 的一部分。帶著整疊 SystemB 的是 `transport/to-source/mrl-commerce-layer`。
++
+ > **用淨差異搬，不要逐 commit cherry-pick。**
+ >
+ > 逐 commit 會在 `pyproject.toml` 與 `.github/workflows/mrliouword-sdk-ci.yml`
+@@ -103,19 +129,42 @@ git apply --3way /tmp/mrl-stack.patch
+ 兩組測試都以 `unittest` 撰寫，**不需要 pytest 也能跑**：
+ 
+ ```bash
+-python3 modules/MRL_SystemB_CommerceLayer/tests/test_commerce_layer.py        # 48 passed
+-cd modules/MRL_SystemA_ParticleLayer && python3 -m unittest discover -s tests  # 10 passed
++python3 modules/MRL_SystemB_CommerceLayer/tests/test_commerce_layer.py   # 68 passed
++cd modules/MRL_SystemA_ParticleLayer
++python3 -m unittest discover -s tests -p test_law_contract_regressions.py   # 14 passed
+ cd -
+ ```
+ 
++> **`-p` 不能省。** `tests/` 裡還有 `test_particle_layer.py`，它在模組
++> 最上層 `import pytest`。預設 pattern `test*.py` 會連它一起匯入，
++> **在沒有 pytest 的環境** discovery 就多一筆 ImportError：
++> `Ran 11 tests ... FAILED (errors=1)`（2026-12-05 實測，以 meta path
++> finder 攔掉 pytest 匯入模擬未安裝）。本節標題寫「不需要 pytest 也能跑」，
++> 所以指令必須限定到那個不依賴 pytest 的檔案。
++> 裝了 pytest 的環境兩種寫法都是 14 passed，看不出差別——這是「驗收素材
++> 繼承自己環境的盲點」的典型例子。
++
+ 另外確認：
+ 
+ ```bash
+ python3 -m compileall -q modules/MRL_SystemA_ParticleLayer modules/MRL_SystemB_CommerceLayer
+ python3 -c "import modules.MRL_SystemB_CommerceLayer as b; print(len(b.__all__))"   # 53
+-git diff --stat registry/system_registry.yaml registry/rules/naming_rules_v1.yaml  # 必須為空
++# 鎖定檔必須沒被動到。比對基準是 HEAD，而且 index 與 worktree 都要看。
++git diff --stat HEAD -- registry/system_registry.yaml registry/rules/naming_rules_v1.yaml
++git status --porcelain -- registry/system_registry.yaml registry/rules/naming_rules_v1.yaml
+ ```
+ 
++> **基準必須是 `HEAD`，`--` 不能省。** 原本寫的
++> `git diff --stat <兩個路徑>` 比的是 **worktree vs index**，而上一步的
++> `git apply --3way` 會把變更 **stage 進 index**——於是 worktree 與 index
++> 一致，檢查印出空白，看起來「沒被動到」。
++> 2026-12-05 實測：在測試倉庫把 `registry/system_registry.yaml` 改成
++> `PHASE2_EXTERNAL_MAPPING` 並 `git add` 之後，
++> `git diff --stat registry/system_registry.yaml ...` 輸出空白，
++> 而 `git diff --stat HEAD -- ...` 輸出
++> `registry/system_registry.yaml | 2 +-`。
++> 一個會讓 `stable_locked` 的檔案被改了還通過的檢查，比沒有檢查更糟。
++
+ ### 4. 更新 location 區段
+ 
+ 兩筆 `registry/patterns/mrl_MRL_System*.yaml` 的 `location` 區段改成移植後的
+diff --git a/modules/MRL_SystemA_ParticleLayer/Mrliou_MRL_Provenance_v1.py b/modules/MRL_SystemA_ParticleLayer/Mrliou_MRL_Provenance_v1.py
+index 10bab63..e4e27bb 100644
+--- a/modules/MRL_SystemA_ParticleLayer/Mrliou_MRL_Provenance_v1.py
++++ b/modules/MRL_SystemA_ParticleLayer/Mrliou_MRL_Provenance_v1.py
+@@ -32,7 +32,7 @@ core/ai_world_particle_personality_registry.json 用的鍵是 `origin`，
+ 
+ from __future__ import annotations
+ 
+-from typing import Any, Mapping, Optional, Tuple
++from typing import Any, Dict, Mapping, Optional, Tuple
+ 
+ try:  # 套件內匯入（從母體 import modules.MRL_SystemA_ParticleLayer 時）
+     from .Mrliou_MRL_Identity_v1 import (
+@@ -56,11 +56,13 @@ __all__ = [
+     "FOREIGN_MARKED",
+     "MRL_OWNED",
+     "ORIGIN_KEYS",
++    "PROVENANCE_KEY",
+     "ORIGIN_SIGNATURE",
+     "PROVENANCE_STATES",
+     "RESERVED_NAMES",
+     "UNSIGNED_PENDING",
+     "Mrliou_MRL_classify_source",
++    "Mrliou_MRL_declared_provenance",
+     "Mrliou_MRL_is_foreign",
+     "Mrliou_MRL_is_own_authority",
+     "Mrliou_MRL_locate",
+@@ -80,6 +82,56 @@ UNSIGNED_PENDING = "unsigned_pending"
+ #: 三態的固定順序，報告統計依此輸出，不隨 dict 插入順序漂移。
+ PROVENANCE_STATES: Tuple[str, ...] = (MRL_OWNED, FOREIGN_MARKED, UNSIGNED_PENDING)
+ 
++#: 粒子 envelope 上「來源本來有沒有簽名」那一欄的鍵名
++#: （UnifiedParticle.source_provenance）。
++PROVENANCE_KEY = "source_provenance"
++
++#: 三態的嚴格度，數字越大越保守。宣告的出身只能讓判定**更保守**，
++#: 永遠不能放寬——否則在列上寫 source_provenance="mrl_owned" 就能自助升格。
++_STRICTNESS: Dict[str, int] = {
++    MRL_OWNED: 0,
++    UNSIGNED_PENDING: 1,
++    FOREIGN_MARKED: 2,
++}
++
++
++def Mrliou_MRL_declared_provenance(row: Mapping[str, Any]) -> Optional[str]:
++    """讀出這一列**自己宣告**的來源出身；沒有宣告時回 None。
++
++    為什麼需要它（本次修掉的權威旁路）：
++        UnifiedParticle 多了一欄 source_provenance 記住「來源本來有沒有
++        簽名」，但 to_mrl() 就是 asdict()，而粒子的 origin_signature 依
++        LAW-0 恆為 MrLiouWord。於是 to_unified(未簽名列).to_mrl() 產出的
++        envelope 再餵回分類器時，分類器只讀 ORIGIN_KEYS，看到
++        origin_signature=MrLiouWord 就判成 mrl_owned / mrl_granted——
++        那一欄寫了卻沒有人讀，未簽名的第三方來源就被洗成 MRL 權威。
++
++    所以分類器必須讀這一欄，而且**只能用來收緊**：
++        宣告 unsigned_pending / foreign_marked → 採用（更保守）
++        宣告 mrl_owned                        → 不加分，仍看實際簽名
++        認不出來的值                          → 歸 unsigned_pending
++
++    最後一條刻意不判成他方：一個拼錯的狀態名裡沒有任何人的名字，說它是
++    「別人的簽名」就是在無憑據下指控第三方。依喚醒規則，看不到的歸
++    「待找回」，不歸「不存在」，也不得逕自升格為自有。
++
++    origin_signature 一個字都不動（LAW-0），這裡只是另讀一欄事實。
++    """
++    value = row.get(PROVENANCE_KEY)
++    if value is None:
++        return None
++    text = str(value).strip()
++    if not text:
++        return None
++    if text in PROVENANCE_STATES:
++        return text
++    return UNSIGNED_PENDING
++
++
++def Mrliou_MRL_strictest_provenance(*states: str) -> str:
++    """回傳數個三態裡最保守的那一個。未知狀態視為 unsigned_pending。"""
++    return max(states, key=lambda s: _STRICTNESS.get(s, _STRICTNESS[UNSIGNED_PENDING]))
++
+ 
+ def Mrliou_MRL_source_signature_values(row: Mapping[str, Any]) -> Tuple[Any, ...]:
+     """回傳來源列上所有「有填東西」的簽名欄位的**原值**，依 ORIGIN_KEYS 順序。
+@@ -152,6 +204,11 @@ def Mrliou_MRL_classify_source(row: Mapping[str, Any]) -> str:
+     origin_signature="SomeOtherVendor"）。矛盾即他方：寧可擋下來讓人確認，
+     也不要讓一半是他方的列被當成 MRL 自有。
+ 
++    另外讀這一列自己宣告的 source_provenance（見
++    Mrliou_MRL_declared_provenance）：宣告只能讓判定更保守，不能放寬。
++    這一步是必要的——粒子 envelope 的 origin_signature 依 LAW-0 恆為
++    MrLiouWord，少了這一步，未簽名來源轉出的 envelope 會被判成自有。
++
+     「屬於本權威」走 Mrliou_MRL_Identity_v1 的別名集，不是字面相等：
+     mrliou = mrliouword = MRL = Mr.liou 是同一個權威（依
+     .mrliou/authority-lock.json 的 reserved_names）。改成字面相等會讓簽
+@@ -160,10 +217,19 @@ def Mrliou_MRL_classify_source(row: Mapping[str, Any]) -> str:
+     """
+     values = Mrliou_MRL_source_signature_values(row)
+     if not values:
+-        return UNSIGNED_PENDING
+-    if all(Mrliou_MRL_is_own_authority(value) for value in values):
+-        return MRL_OWNED
+-    return FOREIGN_MARKED
++        inferred = UNSIGNED_PENDING
++    elif all(Mrliou_MRL_is_own_authority(value) for value in values):
++        inferred = MRL_OWNED
++    else:
++        inferred = FOREIGN_MARKED
++
++    # 這一列自己宣告的出身（source_provenance）只能收緊，不能放寬。
++    # 少了這一步，to_unified(未簽名列).to_mrl() 的 envelope 會因為
++    # origin_signature 恆為 MrLiouWord（LAW-0）而被判成 mrl_owned。
++    declared = Mrliou_MRL_declared_provenance(row)
++    if declared is None:
++        return inferred
++    return Mrliou_MRL_strictest_provenance(inferred, declared)
+ 
+ 
+ def Mrliou_MRL_is_foreign(row: Mapping[str, Any]) -> bool:
+diff --git a/modules/MRL_SystemA_ParticleLayer/tests/test_law_contract_regressions.py b/modules/MRL_SystemA_ParticleLayer/tests/test_law_contract_regressions.py
+index 9f527a0..4b019dc 100644
+--- a/modules/MRL_SystemA_ParticleLayer/tests/test_law_contract_regressions.py
++++ b/modules/MRL_SystemA_ParticleLayer/tests/test_law_contract_regressions.py
+@@ -26,6 +26,10 @@ from Mrliou_MRL_Law2_Report_v1 import (  # noqa: E402
+     Mrliou_MRL_build_law2_report as build_report,
+ )
+ from Mrliou_MRL_Provenance_v1 import (  # noqa: E402
++    FOREIGN_MARKED,
++    MRL_OWNED,
++    UNSIGNED_PENDING,
++    Mrliou_MRL_classify_source,
+     Mrliou_MRL_classify_source as classify,
+ )
+ 
+@@ -150,5 +154,82 @@ class LawContractRegressions(unittest.TestCase):
+             self.assertEqual(rows, original)
+ 
+ 
++class Pr99UnsignedSourceNotLaundered(unittest.TestCase):
++    """A1：未簽名的第三方來源不得因 LAW-0 的簽名而被升格成自有。
++
++    UnifiedParticle.source_provenance 記住「來源本來有沒有簽名」，但
++    to_mrl() 就是 asdict()，而粒子的 origin_signature 恆為 MrLiouWord。
++    分類器若只讀 ORIGIN_KEYS，envelope 就會被判成 mrl_owned。
++    """
++
++    def test_envelope_of_an_unsigned_row_stays_unsigned_pending(self):
++        row = {"id": "u-1", "name": "third party"}
++        self.assertEqual(Mrliou_MRL_classify_source(row), UNSIGNED_PENDING)
++
++        particle = PersonaAdapter().to_unified(row)
++        self.assertEqual(particle.source_provenance, UNSIGNED_PENDING)
++
++        envelope = particle.to_mrl()
++        # LAW-0：粒子的簽名確實是 MrLiouWord，一個字都不改
++        self.assertEqual(envelope["origin_signature"], "MrLiouWord")
++        # 但來源的出身沒有被抹掉，分類器也讀到了
++        self.assertEqual(envelope["source_provenance"], UNSIGNED_PENDING)
++        self.assertEqual(Mrliou_MRL_classify_source(envelope), UNSIGNED_PENDING)
++
++    def test_signed_row_is_still_own_authority(self):
++        for spelling in ("MrLiouWord", "MRL", "Mr.liou", "mrliou"):
++            with self.subTest(spelling=spelling):
++                row = {"id": "s-1", "origin": spelling}
++                particle = PersonaAdapter().to_unified(row)
++                self.assertEqual(particle.source_provenance, MRL_OWNED)
++                self.assertEqual(
++                    Mrliou_MRL_classify_source(particle.to_mrl()), MRL_OWNED
++                )
++
++    def test_declared_provenance_only_tightens(self):
++        # 自己寫 mrl_owned 不得升格
++        self.assertEqual(
++            Mrliou_MRL_classify_source(
++                {"id": "u", "source_provenance": MRL_OWNED}
++            ),
++            UNSIGNED_PENDING,
++        )
++        # 他方簽名 + 宣告自有 → 仍是他方
++        self.assertEqual(
++            Mrliou_MRL_classify_source(
++                {"id": "u", "origin": "SomeOtherVendor",
++                 "source_provenance": MRL_OWNED}
++            ),
++            FOREIGN_MARKED,
++        )
++        # 認不出來的宣告歸「待找回」，不指控第三方
++        self.assertEqual(
++            Mrliou_MRL_classify_source(
++                {"id": "u", "origin": "MRL", "source_provenance": "typo"}
++            ),
++            UNSIGNED_PENDING,
++        )
++        # 空字串／空白視為沒有宣告，行為不變
++        for blank in ("", "   "):
++            self.assertEqual(
++                Mrliou_MRL_classify_source(
++                    {"id": "u", "origin": "MRL", "source_provenance": blank}
++                ),
++                MRL_OWNED,
++            )
++
++    def test_law2_roundtrip_is_unaffected(self):
++        """多讀一欄不得破壞可逆往返：from_unified 回的是原列。"""
++        for row in (
++            {"id": "u-1", "name": "third party"},
++            {"id": "s-1", "origin": "MRL"},
++        ):
++            with self.subTest(row=row):
++                adapter = PersonaAdapter()
++                original = deepcopy(row)
++                self.assertTrue(adapter.roundtrip_check(row))
++                self.assertEqual(row, original)  # 只讀不改
++
++
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/modules/MRL_SystemB_CommerceLayer/Mrliou_MRL_Commerce_Report_v1.py b/modules/MRL_SystemB_CommerceLayer/Mrliou_MRL_Commerce_Report_v1.py
+index a9703ab..26b8916 100644
+--- a/modules/MRL_SystemB_CommerceLayer/Mrliou_MRL_Commerce_Report_v1.py
++++ b/modules/MRL_SystemB_CommerceLayer/Mrliou_MRL_Commerce_Report_v1.py
+@@ -23,6 +23,9 @@ particle: fx.trace.merkle  (Merkle 驗證, dom=trace, act=verify)
+   不是可請款的金額；用二進位浮點算出的 0.30000000000000004 也不是。
+ - 壞帳逐筆列出：帳本裡軸別、單位或 qty 不合法的列不會被靜默跳過。那種跳過
+   會讓報告說 PASS 而真實用量憑空消失。
++- 用量按 (environment, 軸別, 單位) 分列，並附 environments 分布：帳本裡
++  environment 與本次宣告不符的列逐筆列成 failure（EnvironmentMismatch），
++  global_claim 因此自動變 False。100 筆 sandbox 以 dl580 出報告不會是 PASS。
+ 
+ 本函式**永不丟例外**這件事涵蓋費率表本身：他方簽名的費率表、沒有幣別的費率表、
+ 帳本裡的未知單位，全部變成報告裡的 failure，而不是把報告炸掉。
+@@ -53,10 +56,13 @@ try:  # 套件內匯入
+     from .Mrliou_MRL_Metering_v1 import (
+         MrliouMRLUnpricedUnitError,
+         AXIS_UNITS,
++        USAGE_ENVIRONMENT_UNSPECIFIED,
+         Mrliou_MRL_invalid_usage,
+         Mrliou_MRL_rate,
+         Mrliou_MRL_rate_card_currency,
++        Mrliou_MRL_record_environment,
+         Mrliou_MRL_sum_usage,
++        Mrliou_MRL_usage_problem,
+     )
+ except ImportError:  # 相容 cd 進本目錄後直接 import
+     import sys
+@@ -83,10 +89,13 @@ except ImportError:  # 相容 cd 進本目錄後直接 import
+     from Mrliou_MRL_Metering_v1 import (  # type: ignore[no-redef]
+         MrliouMRLUnpricedUnitError,
+         AXIS_UNITS,
++        USAGE_ENVIRONMENT_UNSPECIFIED,
+         Mrliou_MRL_invalid_usage,
+         Mrliou_MRL_rate,
+         Mrliou_MRL_rate_card_currency,
++        Mrliou_MRL_record_environment,
+         Mrliou_MRL_sum_usage,
++        Mrliou_MRL_usage_problem,
+     )
+ 
+ REPORT_NAME = "Mrliou_MRL_Commerce_Report"
+@@ -94,7 +103,9 @@ REPORT_VERSION = "1.0.0"
+ 
+ ENV_SANDBOX = "sandbox"
+ ENV_DL580 = "dl580"
+-ENV_UNSPECIFIED = "unspecified"
++#: 直接取 Metering 的常數，不另寫一份字面值：兩處各寫一次就會漂移，
++#: 而「未指明」這個名字同時是加總維度的 key 與報告的環境名。
++ENV_UNSPECIFIED = USAGE_ENVIRONMENT_UNSPECIFIED
+ KNOWN_ENVIRONMENTS = (ENV_SANDBOX, ENV_DL580, ENV_UNSPECIFIED)
+ 
+ STATUS_PASS = "PASS"
+@@ -218,6 +229,39 @@ def Mrliou_MRL_build_commerce_report(
+             }
+         )
+ 
++    # environment：每一筆用量自己說它在哪裡跑。與本次稽核宣告的 environment
++    # 不一致的列**逐筆**列成 failure，於是 global_claim 自動變 False。
++    # 加總維度已經帶上 environment（Mrliou_MRL_sum_usage），這裡再把「宣告
++    # 與事實不符」講出來——100 筆 sandbox 以 dl580 出報告，不能是 PASS。
++    # 已經被判為壞帳的列不重複列（InvalidUsageRecord 那邊已經指到它了）。
++    environment_counts: Dict[str, int] = {}
++    for index, record in enumerate(records, start=1):
++        if Mrliou_MRL_usage_problem(record) is not None:
++            continue
++        record_env = Mrliou_MRL_record_environment(record)
++        environment_counts[record_env] = environment_counts.get(record_env, 0) + 1
++        if record_env == env:
++            continue
++        failures.append(
++            {
++                "located": record.get("located") or f"usage-{index}",
++                "reason": "EnvironmentMismatch",
++                "detail": (
++                    f"用量紀錄的 environment={record_env!r} 與本次稽核宣告的 "
++                    f"environment={env!r} 不一致；"
++                    "沙盒用量不得被讀成 DL580 實機用量"
++                ),
++                "grant_state": None,
++            }
++        )
++    environments = [
++        {"environment": name, "records": count}
++        for name, count in sorted(environment_counts.items())
++    ]
++    environment_mismatch = sorted(
++        name for name in environment_counts if name != env
++    )
++
+     # 費率表先整體驗一次：簽名屬於本權威、且宣告了幣別。任一不成立就整張
+     # 費率表不採用——他方定的價與沒有幣別的數字都不是可請款的金額。
+     # 這裡絕不讓例外逃出去：報告的合約是永不丟例外。
+@@ -249,12 +293,14 @@ def Mrliou_MRL_build_commerce_report(
+     amount_sum: Optional[Decimal] = Decimal(0) if rate_card_usable else None
+ 
+     for axis in COMMERCE_AXES:
+-        for (rec_axis, unit), qty in sorted(usage_totals.items()):
++        for (record_env, rec_axis, unit), qty in sorted(usage_totals.items()):
+             if rec_axis != axis:
+                 continue
+             entry: Dict[str, Any] = {
+                 "axis": axis,
+                 "unit": unit,
++                # 哪個環境產生的用量，逐列講明：混環境不再被合成一個數字。
++                "environment": record_env,
+                 "qty": str(qty),
+             }
+             if rate_card_usable and rate_card is not None:
+@@ -321,6 +367,10 @@ def Mrliou_MRL_build_commerce_report(
+         # 環境：沙盒結果不得被讀成 DL580 實機結果
+         "environment": env,
+         "environment_known": env in KNOWN_ENVIRONMENTS,
++        # 用量實際來自哪些環境，與宣告不符的有哪些。
++        # 局部觀測（sandbox）不得升格成全局結論（dl580）。
++        "environments": environments,
++        "environment_mismatch": environment_mismatch,
+     }
+ 
+ 
+@@ -350,6 +400,17 @@ def Mrliou_MRL_format_commerce_report(report: Mapping[str, Any]) -> str:
+         f"{state}={grants.get(state, 0)}" for state in GRANT_STATES
+     )
+ 
++    environments = report.get("environments") or []
++    if not environments:
++        usage_env_text = "無用量紀錄"
++    else:
++        usage_env_text = "  ".join(
++            f"{item['environment']}={item['records']}" for item in environments
++        )
++        mismatch = report.get("environment_mismatch") or []
++        if mismatch:
++            usage_env_text += f"（與宣告不符：{', '.join(mismatch)}）"
++
+     if report.get("priced"):
+         money = f"合計 {report.get('amount_total')} {report.get('currency')}"
+     elif report.get("unpriced"):
+@@ -370,6 +431,7 @@ def Mrliou_MRL_format_commerce_report(report: Mapping[str, Any]) -> str:
+         f"  全局結論  : {claim}",
+         f"  階段      : {phase}",
+         f"  環境      : {env}",
++        f"  用量環境  : {usage_env_text}",
+         f"  授權三態  : {grant_text}",
+         f"  金額      : {money}",
+         f"  簽名      : {report.get('origin_signature')}",
+@@ -382,7 +444,8 @@ def Mrliou_MRL_format_commerce_report(report: Mapping[str, Any]) -> str:
+         else:
+             shown = f"{amount} {entry.get('currency') or ''}".strip()
+         lines.append(
+-            f"  用量      : {entry['axis']}/{entry['unit']}"
++            f"  用量      : [{entry.get('environment')}]"
++            f" {entry['axis']}/{entry['unit']}"
+             f" × {entry['qty']} → {shown}"
+         )
+     ungranted = report.get("ungranted_pending_located") or []
+diff --git a/modules/MRL_SystemB_CommerceLayer/Mrliou_MRL_License_v1.py b/modules/MRL_SystemB_CommerceLayer/Mrliou_MRL_License_v1.py
+index fe9dccf..b83faff 100644
+--- a/modules/MRL_SystemB_CommerceLayer/Mrliou_MRL_License_v1.py
++++ b/modules/MRL_SystemB_CommerceLayer/Mrliou_MRL_License_v1.py
+@@ -42,7 +42,7 @@ from __future__ import annotations
+ import re
+ from dataclasses import dataclass, field
+ from pathlib import Path
+-from typing import Any, Dict, Mapping, Optional, Tuple
++from typing import Any, Dict, Mapping, Optional, Tuple  # noqa: F401
+ 
+ try:  # 套件內匯入（從母體 import modules.MRL_SystemB_CommerceLayer 時）
+     from ..MRL_SystemA_ParticleLayer.Mrliou_MRL_Identity_v1 import (
+@@ -52,6 +52,10 @@ try:  # 套件內匯入（從母體 import modules.MRL_SystemB_CommerceLayer 時
+         Mrliou_MRL_normalize_authority,
+     )
+     from ..MRL_SystemA_ParticleLayer.Mrliou_MRL_Provenance_v1 import (
++        FOREIGN_MARKED,
++        MRL_OWNED,
++        UNSIGNED_PENDING,
++        Mrliou_MRL_declared_provenance,
+         Mrliou_MRL_locate,
+         Mrliou_MRL_source_signature_values,
+         Mrliou_MRL_source_signatures,
+@@ -69,6 +73,10 @@ except ImportError:  # 相容 cd 進本目錄後直接 import
+         Mrliou_MRL_normalize_authority,
+     )
+     from Mrliou_MRL_Provenance_v1 import (  # type: ignore[no-redef]
++        FOREIGN_MARKED,
++        MRL_OWNED,
++        UNSIGNED_PENDING,
++        Mrliou_MRL_declared_provenance,
+         Mrliou_MRL_locate,
+         Mrliou_MRL_source_signature_values,
+         Mrliou_MRL_source_signatures,
+@@ -107,6 +115,23 @@ _REGISTRY_PHASE_MAP = {
+     "PHASE2_EXTERNAL_MAPPING": PHASE2_EXTERNAL,
+ }
+ 
++#: 讀 registry 的 network_phase。**整值比對，不是前綴比對。**
++#:
++#: 原本的 r'^network_phase:\s*"?([A-Za-z0-9_]+)"?' 是前綴比對：
++#: [A-Za-z0-9_]+ 遇到 '-' 就停，結尾的 "? 又是可選的，所以
++#: network_phase: "PHASE2_EXTERNAL_MAPPING-disabled" 會 capture 到
++#: PHASE2_EXTERNAL_MAPPING，被映射成 Phase 2、phase_known=True，
++#: Mrliou_MRL_authorize 就放行對外授權——一個本來是「關掉」的值反而開了門。
++#: 那違反本函式自己的合約：讀不到該鍵時取最保守的一態，不得逕自假設已開放。
++#:
++#: 現在：引號用反向參照成對比對（未閉合的引號不算），值後面只允許空白與
++#: YAML 註解，然後必須是行尾。帶任何後綴的值都落進保守 fallback。
++_NETWORK_PHASE_RE = re.compile(
++    r'^network_phase:[ \t]*(?P<q>["\']?)(?P<value>[A-Za-z0-9_]+)(?P=q)'
++    r'[ \t]*(?:#[^\n]*)?$',
++    re.M,
++)
++
+ # --- 授權三態（與 Mrliou_MRL_Provenance_v1 的來源權威三態同構命名）---------
+ MRL_GRANTED = "mrl_granted"
+ FOREIGN_CLAIMED = "foreign_claimed"
+@@ -114,6 +139,20 @@ UNGRANTED_PENDING = "ungranted_pending"
+ 
+ GRANT_STATES: Tuple[str, ...] = (MRL_GRANTED, FOREIGN_CLAIMED, UNGRANTED_PENDING)
+ 
++#: 來源權威三態 → 授權三態。兩層同構，所以來源側擋下的東西不會從這邊漏進來。
++_PROVENANCE_TO_GRANT: Dict[str, str] = {
++    MRL_OWNED: MRL_GRANTED,
++    UNSIGNED_PENDING: UNGRANTED_PENDING,
++    FOREIGN_MARKED: FOREIGN_CLAIMED,
++}
++
++#: 授權三態的嚴格度，數字越大越保守。宣告只能收緊，不能放寬。
++_GRANT_STRICTNESS: Dict[str, int] = {
++    MRL_GRANTED: 0,
++    UNGRANTED_PENDING: 1,
++    FOREIGN_CLAIMED: 2,
++}
++
+ 
+ class MrliouMRLCommerceError(RuntimeError):
+     """商業層合約失敗的基底例外。"""
+@@ -137,6 +176,10 @@ def Mrliou_MRL_read_network_phase(
+ 
+     讀不到檔或讀不到該鍵時**取最保守的一態**（Phase 1）並回報 known=False。
+     依喚醒規則：看不到的歸「待找回」，不歸「不存在」，更不得逕自假設已開放。
++
++    比對是**整值**的，不是前綴（見 _NETWORK_PHASE_RE）：
++    "PHASE2_EXTERNAL_MAPPING-disabled" 這類帶後綴的值不會被讀成 Phase 2，
++    而是落進保守 fallback 並回報 known=False。
+     """
+     root = repo_root or Path(__file__).resolve().parents[2]
+     registry = root / "registry" / "system_registry.yaml"
+@@ -144,10 +187,10 @@ def Mrliou_MRL_read_network_phase(
+         text = registry.read_text(encoding="utf-8")
+     except OSError:
+         return PHASE1_PRIVATE, False
+-    match = re.search(r'^network_phase:\s*"?([A-Za-z0-9_]+)"?', text, re.M)
++    match = _NETWORK_PHASE_RE.search(text)
+     if not match:
+         return PHASE1_PRIVATE, False
+-    mapped = _REGISTRY_PHASE_MAP.get(match.group(1))
++    mapped = _REGISTRY_PHASE_MAP.get(match.group("value"))
+     if mapped is None:
+         return PHASE1_PRIVATE, False
+     return mapped, True
+@@ -237,13 +280,31 @@ def Mrliou_MRL_classify_grant(record: Mapping[str, Any]) -> str:
+     用原值而不是 str() 後的字串：摺疊會去掉標點，所以 str(["MRL"]) 摺完就是
+     "mrl"，一個 list 就取得了授權。兩層必須用同一支判定函式，否則
+     Provenance 擋下的列會從 License 這邊漏進來——那正是本次修掉的漏洞。
++
++    另外讀這筆紀錄自己宣告的 source_provenance：宣告只能讓判定更保守。
++    沒有這一步，未簽名來源轉出的粒子 envelope 會憑 LAW-0 的
++    origin_signature=MrLiouWord 被判成已授權。
+     """
+     values = Mrliou_MRL_source_signature_values(record)
+     if not values:
+-        return UNGRANTED_PENDING
+-    if all(Mrliou_MRL_is_own_authority(value) for value in values):
+-        return MRL_GRANTED
+-    return FOREIGN_CLAIMED
++        inferred = UNGRANTED_PENDING
++    elif all(Mrliou_MRL_is_own_authority(value) for value in values):
++        inferred = MRL_GRANTED
++    else:
++        inferred = FOREIGN_CLAIMED
++
++    # 這筆紀錄自己宣告的來源出身（source_provenance）只能收緊，不能放寬。
++    # 粒子 envelope 的 origin_signature 依 LAW-0 恆為 MrLiouWord，少了這一步，
++    # to_unified(未簽名列).to_mrl() 的 envelope 會被判成 mrl_granted，
++    # check_signature_retention 還會回 retained=True。
++    declared = Mrliou_MRL_declared_provenance(record)
++    if declared is None:
++        return inferred
++    declared_grant = _PROVENANCE_TO_GRANT.get(declared, UNGRANTED_PENDING)
++    return max(
++        (inferred, declared_grant),
++        key=lambda s: _GRANT_STRICTNESS.get(s, _GRANT_STRICTNESS[UNGRANTED_PENDING]),
++    )
+ 
+ 
+ def Mrliou_MRL_check_signature_retention(
+diff --git a/modules/MRL_SystemB_CommerceLayer/Mrliou_MRL_Metering_v1.py b/modules/MRL_SystemB_CommerceLayer/Mrliou_MRL_Metering_v1.py
+index 8eda781..f848c09 100644
+--- a/modules/MRL_SystemB_CommerceLayer/Mrliou_MRL_Metering_v1.py
++++ b/modules/MRL_SystemB_CommerceLayer/Mrliou_MRL_Metering_v1.py
+@@ -40,6 +40,7 @@ from __future__ import annotations
+ 
+ import json
+ import math
++import os
+ from datetime import datetime, timezone
+ from decimal import Decimal, InvalidOperation
+ from pathlib import Path
+@@ -73,6 +74,12 @@ METER_VERSION = "1.0.0"
+ 
+ DEFAULT_RATE_CARD = "Mrliou_MRL_rate_card_v1.json"
+ 
++#: 用量紀錄沒說自己在哪裡跑時用的環境名。與 Mrliou_MRL_Commerce_Report_v1 的
++#: ENV_UNSPECIFIED 同值（有測試盯著兩者相等，避免日後漂移）。
++#: Mrliou_MRL_record_usage 寫入時 environment 必填，所以缺這一欄的列不是本
++#: 模組寫出來的；不替它猜一個環境，歸「未指明」。
++USAGE_ENVIRONMENT_UNSPECIFIED = "unspecified"
++
+ #: 每條軸的合法計量單位。單位是合約語言，不得臨時發明——報價、對帳與
+ #: 稽核報告三邊都引用同一組名字，才對得上。
+ AXIS_UNITS: Dict[str, Tuple[str, ...]] = {
+@@ -170,6 +177,26 @@ def Mrliou_MRL_validate_unit(axis: str, unit: str) -> None:
+         )
+ 
+ 
++def _Mrliou_MRL_needs_newline_separator(path: Path) -> bool:
++    """帳本檔尾缺換行時回 True（上一次寫入中斷留下的半行）。
++
++    只讀最後一個位元組，不讀整檔、不改寫任何既有內容。檔案不存在或為空
++    一律回 False——那時直接寫第一行就是對的。
++    """
++    try:
++        size = path.stat().st_size
++    except OSError:
++        return False
++    if size == 0:
++        return False
++    try:
++        with path.open("rb") as probe:
++            probe.seek(-1, os.SEEK_END)
++            return probe.read(1) != b"\n"
++    except OSError:
++        return False
++
++
+ def Mrliou_MRL_record_usage(
+     ledger_path: Any,
+     grantee: str,
+@@ -184,7 +211,9 @@ def Mrliou_MRL_record_usage(
+     environment 必填，與 Mrliou_MRL_Law2_Report_v1 同一個理由：沙盒跑出來的
+     用量不得被讀成 DL580 實機的用量。呼叫端必須明講自己在哪裡跑。
+ 
+-    只 append，不讀既有內容、不重寫、不刪除（LAW-2）。
++    只 append、不重寫、不刪除（LAW-2）。唯一會讀的是檔案的最後一個位元組：
++    上一次寫入中斷會留下沒有換行的半行，不先補分隔符就 append，這一筆會被
++    黏進那條壞行而靜默消失（見 _Mrliou_MRL_needs_newline_separator）。
+     """
+     Mrliou_MRL_validate_unit(axis, unit)
+     if not str(grantee).strip():
+@@ -221,12 +250,18 @@ def Mrliou_MRL_record_usage(
+ 
+     path = Path(ledger_path)
+     path.parent.mkdir(parents=True, exist_ok=True)
++    # allow_nan=False 是第二道防線：萬一上面的檢查被繞過，寧可寫入失敗
++    # 也不要讓一行非法 JSON 永久留在帳本裡。
++    line = json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n"
+     with path.open("a", encoding="utf-8") as handle:
+-        # allow_nan=False 是第二道防線：萬一上面的檢查被繞過，寧可寫入失敗
+-        # 也不要讓一行非法 JSON 永久留在帳本裡。
+-        handle.write(
+-            json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n"
+-        )
++        # 上一次寫入若中途斷掉，檔尾會沒有換行。直接 append 會把這一筆黏進
++        # 那條壞行裡：read_usage 只產出一筆 malformed，sum_usage 是空的——
++        # 這一筆真實用量靜默消失了，而 record_usage 還回報成功。
++        # 所以先補一個分隔換行。只補分隔符、只 append，絕不改寫既有的壞
++        # 位元組（LAW-2 append-only，壞行留在原處讓報告指得回去）。
++        if _Mrliou_MRL_needs_newline_separator(path):
++            handle.write("\n")
++        handle.write(line)
+     return record
+ 
+ 
+@@ -235,13 +270,31 @@ def Mrliou_MRL_read_usage(ledger_path: Any) -> Iterator[Dict[str, Any]]:
+ 
+     壞行（寫入中途斷電之類）原樣回報成一筆 malformed 紀錄，不靜默跳過——
+     跳過就等於讓帳本看起來是完整的。
++
++    「壞行」同時涵蓋**不合法 JSON** 與**不合法 UTF-8**。後者需要二進位讀入
++    再逐行自己 decode：text mode 下 UnicodeDecodeError 會在取下一行時丟出，
++    一筆截斷的中文就足以讓整份報告失敗。
+     """
+     path = Path(ledger_path)
+     if not path.exists():
+         return
+-    with path.open("r", encoding="utf-8") as handle:
+-        for lineno, line in enumerate(handle, start=1):
+-            text = line.strip()
++    # 二進位讀、逐行自己 decode。text mode 的 `for line in handle` 會在
++    # **取下一行時**就丟 UnicodeDecodeError，到不了下面的 handler，於是整個
++    # 產生器、以及消費它的 Mrliou_MRL_build_commerce_report 一起爆掉。
++    # 寫入端 ensure_ascii=False，所以中文 grantee／note 本來就是多位元組，
++    # append 在字元中途斷掉就會留下這種行；帳本 append-only，壞位元組會一直
++    # 在裡面，之後每次讀都失敗。壞行要被看見，不是讓報告消失。
++    with path.open("rb") as handle:
++        for lineno, raw in enumerate(handle, start=1):
++            try:
++                text = raw.decode("utf-8").strip()
++            except UnicodeDecodeError as exc:
++                yield {
++                    "malformed": True,
++                    "located": f"{path.name}:{lineno}",
++                    "detail": f"invalid utf-8: {exc}",
++                }
++                continue
+             if not text:
+                 continue
+             try:
+@@ -290,14 +343,31 @@ def Mrliou_MRL_rate(
+     費率表交付時所有單價都是 null（權利人還沒填），所以在填價之前任何對帳
+     嘗試都會明確失敗，而不是算出一張全部免費的帳單。
+ 
+-    取價前先驗兩件事，缺一不可：
++    取價前先驗三件事，缺一不可：
+     - 費率表的簽名屬於本權威（否則第三方就替本權威定了價）
+     - 費率表宣告了幣別（否則算出來的數字無法據以請款）
++    - `rates` 是 mapping（結構壞掉的費率表整張不採用，丟
++      MrliouMRLMeterError 而不是讓 AttributeError 逃出去）
+     """
+     Mrliou_MRL_assert_rate_card_authority(rate_card)
+     Mrliou_MRL_rate_card_currency(rate_card)
+     Mrliou_MRL_validate_unit(axis, unit)
+-    rates = rate_card.get("rates") or {}
++    rates = rate_card.get("rates")
++    if rates is None:
++        rates = {}
++    if not isinstance(rates, Mapping):
++        # `rates` 是 truthy 的非 mapping（例如 [1]）時，原本的
++        # `rate_card.get("rates") or {}` 會原樣留下它，下一行 .get() 就丟
++        # AttributeError。AttributeError 不是 MrliouMRLCommerceError 的子類，
++        # 會逃出 Mrliou_MRL_build_commerce_report 的 except，把報告「永不丟
++        # 例外」的合約打破。費率表結構壞掉是**整張表**不可採用，所以丟
++        # typed 例外，讓報告把它列成 rate_card 的一筆 failure。
++        # 這裡刻意不把報告的 except 放寬去吞 AttributeError——那會連真正的
++        # 程式錯誤一起吞掉。
++        raise MrliouMRLMeterError(
++            "rate card 'rates' must be a mapping, got "
++            f"{type(rates).__name__}: {rates!r}"
++        )
+     axis_rates = rates.get(axis)
+     if not isinstance(axis_rates, Mapping) or unit not in axis_rates:
+         raise MrliouMRLUnpricedUnitError(
+@@ -354,6 +424,17 @@ def Mrliou_MRL_usage_problem(record: Mapping[str, Any]) -> Optional[str]:
+         return str(exc)
+     if quantity < 0:
+         return f"qty must not be negative, got {qty!r}"
++    # environment 可以沒有（舊格式／手改的列，歸「未指明」交由報告點出），
++    # 但**填了就必須是非空字串**——寫入端的規則就是這樣，讀入端放寬會讓
++    # environment=5 之類的值混進加總維度。
++    environment = record.get("environment")
++    if environment is not None and (
++        not isinstance(environment, str) or not environment.strip()
++    ):
++        return (
++            "environment must be a non-empty string, "
++            f"got {environment!r}"
++        )
+     return None
+ 
+ 
+@@ -374,19 +455,44 @@ def Mrliou_MRL_invalid_usage(
+     return problems
+ 
+ 
++def Mrliou_MRL_record_environment(record: Mapping[str, Any]) -> str:
++    """這一筆用量紀錄說自己在哪裡跑；沒說就回 USAGE_ENVIRONMENT_UNSPECIFIED。
++
++    Mrliou_MRL_record_usage 寫入時 environment 必填，所以缺這一欄的列不是本
++    模組寫出來的（舊格式或手改）。這裡不替它猜一個環境，也不把它丟掉：
++    歸「未指明」，讓報告把「宣告 dl580、實際未指明」這件事講出來。
++    """
++    value = record.get("environment")
++    if value is None:
++        return USAGE_ENVIRONMENT_UNSPECIFIED
++    text = str(value).strip()
++    return text or USAGE_ENVIRONMENT_UNSPECIFIED
++
++
+ def Mrliou_MRL_sum_usage(
+     records: Iterable[Mapping[str, Any]],
+-) -> Dict[Tuple[str, str], Decimal]:
+-    """把合法的用量按 (axis, unit) 加總，全程 Decimal。
++) -> Dict[Tuple[str, str, str], Decimal]:
++    """把合法的用量按 (environment, axis, unit) 加總，全程 Decimal。
++
++    environment 進 key（本次修掉的缺陷）：原本只以 (axis, unit) 加總，於是
++    100 筆 sandbox + 1 筆 dl580 會合成一個 101，報告再以單一 environment
++    字串宣告，整批模擬用量就被按實機計價，而 global_claim 仍是 True——
++    報告不透露絕大多數用量是模擬的。那打掉了 Mrliou_MRL_record_usage 強制
++    要 environment 的理由：「沙盒跑出來的用量不得被讀成 DL580 實機的用量」。
+ 
+     有問題的列不計入，但**不被丟掉**：用 Mrliou_MRL_invalid_usage 取得它們，
+-    或直接看 Mrliou_MRL_Commerce_Report_v1 的報告——它會把每一筆逐一列出。
++    或直接看 Mrliou_MRL_Commerce_Report_v1 的報告——它會把每一筆逐一列出，
++    並把 environment 與宣告不符的列逐筆列成 failure。
+     """
+-    totals: Dict[Tuple[str, str], Decimal] = {}
++    totals: Dict[Tuple[str, str, str], Decimal] = {}
+     for record in records:
+         if Mrliou_MRL_usage_problem(record) is not None:
+             continue
+-        key = (str(record["axis"]), str(record["unit"]))
++        key = (
++            Mrliou_MRL_record_environment(record),
++            str(record["axis"]),
++            str(record["unit"]),
++        )
+         quantity = Mrliou_MRL_to_decimal(record.get("qty"), "qty")
+         totals[key] = totals.get(key, Decimal(0)) + quantity
+     return totals
+diff --git a/modules/MRL_SystemB_CommerceLayer/tests/test_commerce_layer.py b/modules/MRL_SystemB_CommerceLayer/tests/test_commerce_layer.py
+index 0de64fc..453b5ea 100644
+--- a/modules/MRL_SystemB_CommerceLayer/tests/test_commerce_layer.py
++++ b/modules/MRL_SystemB_CommerceLayer/tests/test_commerce_layer.py
+@@ -59,6 +59,24 @@ from modules.MRL_SystemB_CommerceLayer import (  # noqa: E402
+     Mrliou_MRL_record_usage,
+ )
+ 
++# 以下名稱直接從模組取：套件 __all__ 的 53 個名字刻意不動
++# （docs/commerce/Mrliou_MRL_移植到源頭_v1.md 的驗收指令會數它）。
++from modules.MRL_SystemA_ParticleLayer.Mrliou_MRL_Provenance_v1 import (  # noqa: E402
++    UNSIGNED_PENDING as UNSIGNED_PENDING_STATE,
++)
++from modules.MRL_SystemB_CommerceLayer.Mrliou_MRL_Commerce_Report_v1 import (  # noqa: E402
++    ENV_DL580,
++    ENV_UNSPECIFIED,
++)
++from modules.MRL_SystemB_CommerceLayer.Mrliou_MRL_License_v1 import (  # noqa: E402
++    MrliouMRLCommerceError,
++    Mrliou_MRL_read_network_phase,
++)
++from modules.MRL_SystemB_CommerceLayer.Mrliou_MRL_Metering_v1 import (  # noqa: E402
++    USAGE_ENVIRONMENT_UNSPECIFIED,
++    Mrliou_MRL_record_environment,
++)
++
+ #: 同一個權威的保留名，依 .mrliou/authority-lock.json。全部必須被認得。
+ AUTHORITY_SPELLINGS = (
+     "MrLiouWord",
+@@ -452,7 +470,8 @@ class UnpricedNeverZero(unittest.TestCase):
+         )
+         report = Mrliou_MRL_build_commerce_report(
+             [{"id": "a", "origin": "MRL"}], ENV_SANDBOX,
+-            usage_records=[{"axis": AXIS_PARTICLE, "unit": "sdk_call", "qty": 3}],
++            usage_records=[{"axis": AXIS_PARTICLE, "unit": "sdk_call",
++                            "qty": 3, "environment": ENV_SANDBOX}],
+             rate_card=card,
+         )
+         self.assertEqual(report["amount_total"], "0.3")
+@@ -543,12 +562,15 @@ class ReportHonesty(unittest.TestCase):
+             [{"id": "a", "origin": "MRL"}],
+             ENV_SANDBOX,
+             usage_records=[
+-                {"axis": AXIS_PARTICLE, "unit": "sdk_call", "qty": 10},
+-                {"axis": AXIS_PARTICLE, "unit": "sdk_call", "qty": 5},
++                {"axis": AXIS_PARTICLE, "unit": "sdk_call", "qty": 10,
++                 "environment": ENV_SANDBOX},
++                {"axis": AXIS_PARTICLE, "unit": "sdk_call", "qty": 5,
++                 "environment": ENV_SANDBOX},
+             ],
+         )
+         self.assertEqual(report["usage"], [
+-            {"axis": AXIS_PARTICLE, "unit": "sdk_call", "qty": "15"}
++            {"axis": AXIS_PARTICLE, "unit": "sdk_call",
++             "environment": ENV_SANDBOX, "qty": "15"}
+         ])
+         self.assertIsNone(report["amount_total"])
+         self.assertIsNone(report["currency"])
+@@ -561,7 +583,8 @@ class ReportHonesty(unittest.TestCase):
+         report = Mrliou_MRL_build_commerce_report(
+             [{"id": "a", "origin": "MRL"}],
+             ENV_SANDBOX,
+-            usage_records=[{"axis": AXIS_PARTICLE, "unit": "sdk_call", "qty": 10}],
++            usage_records=[{"axis": AXIS_PARTICLE, "unit": "sdk_call",
++                            "qty": 10, "environment": ENV_SANDBOX}],
+             rate_card=card,
+         )
+         self.assertEqual(
+@@ -576,7 +599,8 @@ class ReportHonesty(unittest.TestCase):
+         report = Mrliou_MRL_build_commerce_report(
+             [{"id": "a", "origin": "MRL"}],
+             ENV_SANDBOX,
+-            usage_records=[{"axis": AXIS_PARTICLE, "unit": "sdk_call", "qty": 10}],
++            usage_records=[{"axis": AXIS_PARTICLE, "unit": "sdk_call",
++                            "qty": 10, "environment": ENV_SANDBOX}],
+             rate_card=_priced_card(),
+         )
+         self.assertEqual(report["amount_total"], "5.0")
+@@ -596,7 +620,8 @@ class ReportHonesty(unittest.TestCase):
+             report = Mrliou_MRL_build_commerce_report(
+                 [{"id": "a", "origin": "MRL"}], ENV_SANDBOX,
+                 usage_records=[
+-                    {"axis": AXIS_PARTICLE, "unit": "sdk_call", "qty": 10}
++                    {"axis": AXIS_PARTICLE, "unit": "sdk_call", "qty": 10,
++                     "environment": ENV_SANDBOX}
+                 ],
+                 rate_card=card,
+             )
+@@ -654,14 +679,16 @@ class ReportHonesty(unittest.TestCase):
+         )
+         self.assertEqual(
+             Mrliou_MRL_sum_usage(
+-                [{"axis": AXIS_PARTICLE, "unit": "sdk_call", "qty": 10}]
++                [{"axis": AXIS_PARTICLE, "unit": "sdk_call", "qty": 10,
++                  "environment": ENV_SANDBOX}]
+             ),
+-            {(AXIS_PARTICLE, "sdk_call"): Decimal(10)},
++            {(ENV_SANDBOX, AXIS_PARTICLE, "sdk_call"): Decimal(10)},
+         )
+ 
+     def test_malformed_usage_generator_is_not_silently_dropped(self):
+         def records():
+-            yield {"axis": AXIS_PARTICLE, "unit": "sdk_call", "qty": 1}
++            yield {"axis": AXIS_PARTICLE, "unit": "sdk_call", "qty": 1,
++                   "environment": ENV_SANDBOX}
+             yield {"malformed": True, "located": "usage.jsonl:2", "detail": "x"}
+ 
+         report = Mrliou_MRL_build_commerce_report(
+@@ -730,5 +757,352 @@ class MotherCorpusAcceptance(unittest.TestCase):
+         )
+ 
+ 
++class Pr99ReviewRegressions(unittest.TestCase):
++    """PR #99 審查指出的六條缺陷，每條一組回歸測試。
++
++    每一條都先在修補前跑過並看到它失敗（實測輸出附在
++    docs/retrospective/2026-12-05_pr99_systemab_defects_session_record.md），
++    所以這些不是照著修法反寫的斷言。
++    """
++
++    # ---------------- A1 未簽名來源不得被洗成 MRL 已授權 ----------------
++    def test_unsigned_source_envelope_is_not_laundered_into_a_grant(self):
++        """粒子 envelope 的 origin_signature 恆為 MrLiouWord（LAW-0），
++        所以授權判定必須另讀 source_provenance，否則未簽名的第三方來源
++        轉成 envelope 之後就被判成 mrl_granted、retained=True。"""
++        envelope = {
++            "id": "u",
++            "origin_signature": "MrLiouWord",
++            "source_provenance": UNSIGNED_PENDING_STATE,
++        }
++        self.assertEqual(Mrliou_MRL_classify_grant(envelope), UNGRANTED_PENDING)
++        retention = Mrliou_MRL_check_signature_retention(envelope)
++        self.assertFalse(retention["retained"])
++        self.assertEqual(retention["state"], UNGRANTED_PENDING)
++        # LAW-0 一個字都沒改：簽名還在，被改變的只有判定。
++        self.assertEqual(envelope["origin_signature"], "MrLiouWord")
++
++    def test_declared_provenance_can_only_tighten_never_grant(self):
++        """在列上自己寫 source_provenance='mrl_owned' 不得取得授權。"""
++        self.assertEqual(
++            Mrliou_MRL_classify_grant({"id": "u", "source_provenance": "mrl_owned"}),
++            UNGRANTED_PENDING,
++        )
++        self.assertEqual(
++            Mrliou_MRL_classify_grant(
++                {"id": "u", "origin": "SomeOtherVendor",
++                 "source_provenance": "mrl_owned"}
++            ),
++            FOREIGN_CLAIMED,
++        )
++        # 認不出來的宣告歸「待找回」，不歸「指控第三方」。
++        self.assertEqual(
++            Mrliou_MRL_classify_grant(
++                {"id": "u", "origin": "MRL", "source_provenance": "typo_state"}
++            ),
++            UNGRANTED_PENDING,
++        )
++        # 宣告 foreign_marked 的列即使簽了本權威，也判他方。
++        self.assertEqual(
++            Mrliou_MRL_classify_grant(
++                {"id": "u", "origin": "MRL", "source_provenance": "foreign_marked"}
++            ),
++            FOREIGN_CLAIMED,
++        )
++
++    def test_no_provenance_field_keeps_previous_behaviour(self):
++        """沒有 source_provenance 的紀錄（例如授權本身）行為不變。"""
++        self.assertEqual(
++            Mrliou_MRL_classify_grant({"id": "a", "origin": "Mr.liou"}),
++            MRL_GRANTED,
++        )
++        grant = MrliouMRLGrant(
++            grantee="acme", axes=(AXIS_CORPUS,), artifact_owner="acme",
++            source_repo="acme/repo", projection_role="licensee",
++        )
++        self.assertEqual(
++            Mrliou_MRL_classify_grant(grant.to_dict()), MRL_GRANTED
++        )
++
++    def test_report_locates_unsigned_envelopes_as_a_breach(self):
++        report = Mrliou_MRL_build_commerce_report(
++            [{"id": "u-1", "origin_signature": "MrLiouWord",
++              "source_provenance": UNSIGNED_PENDING_STATE}],
++            ENV_SANDBOX,
++        )
++        self.assertEqual(report["status"], "FAIL")
++        self.assertFalse(report["global_claim"])
++        self.assertEqual(report["grants"][UNGRANTED_PENDING], 1)
++        self.assertEqual(report["ungranted_pending_located"], ["u-1"])
++
++    # ---------------- A2 network_phase 整值比對 ----------------
++    def _registry(self, line):
++        root = Path(tempfile.mkdtemp())
++        (root / "registry").mkdir()
++        (root / "registry" / "system_registry.yaml").write_text(
++            f"system: probe\n{line}\n", encoding="utf-8"
++        )
++        return root
++
++    def test_network_phase_is_matched_whole_not_as_a_prefix(self):
++        """帶後綴的值不得被讀成 Phase 2。
++
++        原本的前綴比對會把 "PHASE2_EXTERNAL_MAPPING-disabled" capture 成
++        PHASE2_EXTERNAL_MAPPING、phase_known=True——一個本來是「關掉」的值
++        反而開了對外授權的門。
++        """
++        cases = {
++            'network_phase: "PHASE1_PRIVATE_LAN_ONLY"': (PHASE1_PRIVATE, True),
++            "network_phase: PHASE1_PRIVATE_LAN_ONLY": (PHASE1_PRIVATE, True),
++            "network_phase: 'PHASE1_PRIVATE_LAN_ONLY'": (PHASE1_PRIVATE, True),
++            'network_phase: "PHASE1_PRIVATE_LAN_ONLY"   ': (PHASE1_PRIVATE, True),
++            'network_phase: "PHASE1_PRIVATE_LAN_ONLY"  # 母體不公開':
++                (PHASE1_PRIVATE, True),
++            'network_phase: "PHASE2_EXTERNAL_MAPPING"': (PHASE2_EXTERNAL, True),
++            # 以下全部必須落進保守 fallback 且 known=False
++            'network_phase: "PHASE2_EXTERNAL_MAPPING-disabled"':
++                (PHASE1_PRIVATE, False),
++            "network_phase: PHASE2_EXTERNAL_MAPPING-disabled":
++                (PHASE1_PRIVATE, False),
++            'network_phase: "PHASE2_EXTERNAL_MAPPING-pending-owner-approval"':
++                (PHASE1_PRIVATE, False),
++            'network_phase: "PHASE2_EXTERNAL_MAPPING':  # 引號未閉合
++                (PHASE1_PRIVATE, False),
++            'network_phase: "PHASE3_SOMETHING_NEW"': (PHASE1_PRIVATE, False),
++            "other_key: PHASE2_EXTERNAL_MAPPING": (PHASE1_PRIVATE, False),
++        }
++        for line, expected in cases.items():
++            with self.subTest(line=line):
++                self.assertEqual(
++                    Mrliou_MRL_read_network_phase(self._registry(line)), expected
++                )
++
++    def test_phase2_grant_is_blocked_when_the_registry_value_has_a_suffix(self):
++        grant = MrliouMRLGrant(
++            grantee="acme", axes=(AXIS_CORPUS,), artifact_owner="acme",
++            source_repo="acme/repo", projection_role="licensee",
++            phase=PHASE2_EXTERNAL,
++        )
++        root = self._registry(
++            'network_phase: "PHASE2_EXTERNAL_MAPPING-disabled"'
++        )
++        with self.assertRaises(MrliouMRLPhaseViolation):
++            Mrliou_MRL_authorize(grant, AXIS_CORPUS, root)
++
++    def test_missing_registry_still_falls_back_to_phase1_unknown(self):
++        self.assertEqual(
++            Mrliou_MRL_read_network_phase(Path(tempfile.mkdtemp())),
++            (PHASE1_PRIVATE, False),
++        )
++
++    # ---------------- B1 檔尾缺換行 ----------------
++    def test_append_after_an_interrupted_write_does_not_swallow_the_record(self):
++        """上一次寫入沒有換行時，新紀錄不得被黏進壞行而靜默遺失。"""
++        ledger = Path(tempfile.mkdtemp()) / "ledger.jsonl"
++        ledger.write_bytes(b'{"qty":')  # 中斷的寫入，檔尾無換行
++        written = Mrliou_MRL_record_usage(
++            ledger, "acme", AXIS_PARTICLE, "sdk_call", 7, ENV_DL580
++        )
++        self.assertEqual(written["qty"], 7)
++        records = list(Mrliou_MRL_read_usage(ledger))
++        self.assertEqual(len(records), 2)
++        # 壞行留在原處，可指回去（LAW-2 只定位不刪除）
++        self.assertTrue(records[0]["malformed"])
++        self.assertEqual(records[0]["located"], "ledger.jsonl:1")
++        # 新紀錄讀得回來，而且進得了加總
++        self.assertEqual(records[1]["qty"], 7)
++        self.assertEqual(
++            Mrliou_MRL_sum_usage(records),
++            {(ENV_DL580, AXIS_PARTICLE, "sdk_call"): Decimal(7)},
++        )
++        # append-only：既有的壞位元組一個都沒被改寫
++        self.assertTrue(ledger.read_bytes().startswith(b'{"qty":\n'))
++
++    def test_normal_append_does_not_insert_a_blank_line(self):
++        ledger = Path(tempfile.mkdtemp()) / "ledger.jsonl"
++        for _ in range(3):
++            Mrliou_MRL_record_usage(
++                ledger, "acme", AXIS_PARTICLE, "sdk_call", 1, ENV_DL580
++            )
++        self.assertEqual(len(ledger.read_bytes().splitlines()), 3)
++        self.assertEqual(len(list(Mrliou_MRL_read_usage(ledger))), 3)
++
++    # ---------------- B2 UTF-8 截斷行 ----------------
++    def test_truncated_utf8_line_is_one_malformed_record_not_a_crash(self):
++        """寫入端 ensure_ascii=False，所以中文欄位本來就是多位元組；
++        append 在字元中途斷掉不得讓整份報告失敗。"""
++        ledger = Path(tempfile.mkdtemp()) / "ledger.jsonl"
++        good = json.dumps(
++            {"grantee": "甲", "axis": AXIS_PARTICLE, "unit": "sdk_call",
++             "qty": 1, "environment": ENV_DL580},
++            ensure_ascii=False,
++        ).encode("utf-8")
++        truncated = '{"grantee": "中文測試'.encode("utf-8")[:-1]
++        ledger.write_bytes(good + b"\n" + truncated + b"\n")
++
++        records = list(Mrliou_MRL_read_usage(ledger))
++        self.assertEqual(len(records), 2)
++        self.assertEqual(records[0]["qty"], 1)
++        self.assertTrue(records[1]["malformed"])
++        self.assertEqual(records[1]["located"], "ledger.jsonl:2")
++        self.assertIn("utf-8", records[1]["detail"])
++
++        report = Mrliou_MRL_build_commerce_report(
++            [], ENV_DL580, usage_records=Mrliou_MRL_read_usage(ledger)
++        )
++        self.assertEqual(report["status"], "FAIL")
++        self.assertIn(
++            "InvalidUsageRecord", [f["reason"] for f in report["failures"]]
++        )
++        self.assertFalse(report["global_claim"])
++
++    # ---------------- B3 rates 非 mapping ----------------
++    def test_rate_card_with_non_mapping_rates_raises_a_typed_error(self):
++        for broken in ([1], "nope", 5):
++            with self.subTest(rates=broken):
++                card = {"origin_signature": "MrLiouWord", "currency": "TWD",
++                        "rates": broken}
++                with self.assertRaises(MrliouMRLMeterError):
++                    Mrliou_MRL_rate(card, AXIS_CORPUS, "seat_year")
++                # 報告的合約是永不丟例外：整張費率表不採用並列成 failure。
++                report = Mrliou_MRL_build_commerce_report(
++                    [], ENV_SANDBOX, rate_card=card
++                )
++                self.assertEqual(report["status"], "FAIL")
++                self.assertIn(
++                    "rate_card", [f["located"] for f in report["failures"]]
++                )
++                self.assertFalse(report["priced"])
++
++    def test_absent_or_null_rates_is_still_merely_unpriced(self):
++        """rates 缺漏或 null 不是結構錯誤，仍然只是「未填價」。"""
++        for rates in (None, {}):
++            card = {"origin_signature": "MrLiouWord", "currency": "TWD"}
++            if rates is not None:
++                card["rates"] = rates
++            with self.assertRaises(MrliouMRLUnpricedUnitError):
++                Mrliou_MRL_rate(card, AXIS_CORPUS, "seat_year")
++
++    def test_typed_error_is_a_commerce_error_and_attributeerror_is_not(self):
++        """修法是丟 typed 例外，不是把報告的 except 放寬去吞 AttributeError
++        ——那會連真正的程式錯誤一起吞掉。"""
++        self.assertTrue(issubclass(MrliouMRLMeterError, MrliouMRLCommerceError))
++        self.assertFalse(issubclass(AttributeError, MrliouMRLCommerceError))
++
++    # ---------------- C environment 進加總維度 ----------------
++    def test_usage_is_summed_per_environment(self):
++        records = [
++            {"axis": AXIS_PARTICLE, "unit": "sdk_call", "qty": 2,
++             "environment": ENV_SANDBOX},
++            {"axis": AXIS_PARTICLE, "unit": "sdk_call", "qty": 3,
++             "environment": ENV_DL580},
++        ]
++        self.assertEqual(
++            Mrliou_MRL_sum_usage(records),
++            {
++                (ENV_SANDBOX, AXIS_PARTICLE, "sdk_call"): Decimal(2),
++                (ENV_DL580, AXIS_PARTICLE, "sdk_call"): Decimal(3),
++            },
++        )
++
++    def test_mixed_environment_ledger_cannot_claim_the_declared_environment(self):
++        """100 筆 sandbox + 1 筆 dl580 以 dl580 出報告：
++        原本合成一個 101、failure_count=0、global_claim=True、PASS。"""
++        records = [
++            {"axis": AXIS_PARTICLE, "unit": "sdk_call", "qty": 1,
++             "environment": ENV_SANDBOX}
++            for _ in range(100)
++        ] + [
++            {"axis": AXIS_PARTICLE, "unit": "sdk_call", "qty": 1,
++             "environment": ENV_DL580}
++        ]
++        report = Mrliou_MRL_build_commerce_report(
++            [], ENV_DL580, usage_records=records
++        )
++        # 用量不再被合成一個數字
++        self.assertEqual(
++            report["usage"],
++            [
++                {"axis": AXIS_PARTICLE, "unit": "sdk_call",
++                 "environment": ENV_DL580, "qty": "1"},
++                {"axis": AXIS_PARTICLE, "unit": "sdk_call",
++                 "environment": ENV_SANDBOX, "qty": "100"},
++            ],
++        )
++        self.assertEqual(
++            report["environments"],
++            [{"environment": ENV_DL580, "records": 1},
++             {"environment": ENV_SANDBOX, "records": 100}],
++        )
++        self.assertEqual(report["environment_mismatch"], [ENV_SANDBOX])
++        # 不一致的列逐筆列出，不截斷
++        mismatches = [
++            f for f in report["failures"] if f["reason"] == "EnvironmentMismatch"
++        ]
++        self.assertEqual(len(mismatches), 100)
++        self.assertFalse(report["global_claim"])
++        self.assertEqual(report["status"], "FAIL")
++        self.assertIn("與宣告不符", Mrliou_MRL_format_commerce_report(report))
++
++    def test_matching_environment_has_no_mismatch_failure(self):
++        records = [
++            {"axis": AXIS_PARTICLE, "unit": "sdk_call", "qty": 1,
++             "environment": ENV_DL580}
++            for _ in range(5)
++        ]
++        report = Mrliou_MRL_build_commerce_report(
++            [], ENV_DL580, usage_records=records
++        )
++        self.assertEqual(report["status"], "PASS")
++        self.assertTrue(report["global_claim"])
++        self.assertEqual(report["environment_mismatch"], [])
++        self.assertEqual(
++            report["environments"], [{"environment": ENV_DL580, "records": 5}]
++        )
++
++    def test_record_without_environment_is_unspecified_not_silently_counted(self):
++        record = {"axis": AXIS_PARTICLE, "unit": "sdk_call", "qty": 4}
++        self.assertEqual(
++            Mrliou_MRL_record_environment(record), USAGE_ENVIRONMENT_UNSPECIFIED
++        )
++        report = Mrliou_MRL_build_commerce_report(
++            [], ENV_DL580, usage_records=[record]
++        )
++        self.assertEqual(report["environment_mismatch"],
++                         [USAGE_ENVIRONMENT_UNSPECIFIED])
++        self.assertFalse(report["global_claim"])
++        # 用量仍然看得見，只是歸「未指明」，不是被丟掉
++        self.assertEqual(report["usage"][0]["qty"], "4")
++        self.assertEqual(
++            report["usage"][0]["environment"], USAGE_ENVIRONMENT_UNSPECIFIED
++        )
++
++    def test_non_string_environment_is_reported_as_an_invalid_record(self):
++        for bad in (5, "", "   ", True):
++            with self.subTest(environment=bad):
++                record = {"axis": AXIS_PARTICLE, "unit": "sdk_call", "qty": 1,
++                          "environment": bad}
++                self.assertIsNotNone(Mrliou_MRL_usage_problem(record))
++                report = Mrliou_MRL_build_commerce_report(
++                    [], ENV_DL580, usage_records=[record]
++                )
++                self.assertEqual(report["status"], "FAIL")
++                self.assertIn(
++                    "InvalidUsageRecord",
++                    [f["reason"] for f in report["failures"]],
++                )
++
++    def test_unspecified_environment_constants_do_not_drift(self):
++        """Metering 與 Report 各有一個「未指明」常數，必須同值。"""
++        self.assertEqual(ENV_UNSPECIFIED, USAGE_ENVIRONMENT_UNSPECIFIED)
++
++    def test_empty_ledger_reports_no_environments(self):
++        report = Mrliou_MRL_build_commerce_report([], ENV_DL580)
++        self.assertEqual(report["environments"], [])
++        self.assertEqual(report["environment_mismatch"], [])
++        self.assertTrue(report["global_claim"])
++        self.assertIn("無用量紀錄", Mrliou_MRL_format_commerce_report(report))
++
++
+ if __name__ == "__main__":
+     unittest.main()
