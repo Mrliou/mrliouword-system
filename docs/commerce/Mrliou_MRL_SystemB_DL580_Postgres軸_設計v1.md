@@ -63,7 +63,11 @@ deployment_boundary:
 
 ## 三、DDL（已交付，且已實跑驗證）
 
-檔案：`tools/dl580/sql/Mrliou_MRL_SystemB_metering_ledger_v1.sql`（162 行）
+檔案：`tools/dl580/sql/Mrliou_MRL_SystemB_metering_ledger_v1.sql`（221 行）
+
+> **2026-12-06 修訂**：Codex 在 PR #30 指出三個缺陷，我實跑驗證後三個都成立，
+> 且三個都推翻我**在 v1 初版文件與 DDL 註解裡寫下的保證**。本節已按實測改寫；
+> 被推翻的原文與更正逐條列在第三-三節，不刪、不改寫歷史。
 
 三個表：
 
@@ -75,33 +79,72 @@ deployment_boundary:
 `recorded_at` / `grantee` / `axis` / `unit` / `qty` / `environment` / `origin_signature` / `note`，
 外加三個鏡像自己的欄位：
 
-- `source_line_sha256`（UNIQUE）—— 對 `.jsonl` 原始位元組算的雜湊，讓重匯入 idempotent
-- `raw_line`（`jsonb`）—— **原始那一行逐字保全**。鏡像不得比正本少資訊；日後 Metering 新增欄位，舊鏡像也查得回去
+- `source_ledger_id` + `source_line_no`（**UNIQUE 成對**）—— 這一筆鏡像的身分：哪一個 `.jsonl` 的第幾行。重匯入的 idempotency 鍵就是這一對
+- `source_line_sha256`（**非唯一**）—— 對 `raw_line_bytes` 算的雜湊，角色是完整性檢查（偵測位元組被改），不是身分
+- `raw_line_bytes`（`bytea`）—— **原始那一行逐字保全**，也是雜湊的輸入
+- `raw_line`（`jsonb`）—— **查詢用的正規化副本，不是逐字記錄**（見下）。保留它的理由仍是：日後 Metering 新增欄位，舊鏡像也查得回去
 - `mirrored_at` —— 匯入時間，與 `recorded_at`（用量發生時間）分開
 
 ### 幾個刻意的選擇
 
 - **`qty` 用 `numeric`，不用 `double precision`。** 模組全程 `Decimal`，金額不走二進位浮點；鏡像不該比正本鬆。
-- **多一條 `qty <> 'NaN'::numeric` 約束。** PostgreSQL 的 `numeric` 接受 `'NaN'`，而且 `'NaN' >= 0` 為 **TRUE** —— 只有非負約束擋不住 NaN。模組端以 `math.isfinite` 擋掉，鏡像要補上同一道，否則鏡像比正本寬鬆。
+- **`qty` 三條約束才等於 `math.isfinite(qty) and qty >= 0`。** PostgreSQL 的 `numeric` 同時接受 `'NaN'` 與 `'Infinity'`，而 `'NaN' >= 0` 和 `'Infinity' >= 0` 都是 **TRUE**。實測覆蓋：`qty >= 0` 擋負數與 `-Infinity`（`'-Infinity' >= 0` 為 false）；`qty < 'Infinity'` 擋 `+Infinity`，**並且也擋 NaN**，因為 numeric 的排序把 NaN 排在 Infinity 之上（`'NaN' > 'Infinity'` 為 true）；`qty <> 'NaN'` 在語意上擋 NaN，是冗餘的一道，刻意保留，讓「為什麼要擋 NaN」寫在約束名上。少任何一條，鏡像就比正本寬鬆。
+- **身分用位置（帳本 + 行號），不用內容雜湊。** `recorded_at` 只到秒 —— 同一 grantee／axis／unit／qty／environment／note 在同一秒內的兩筆 `sdk_call`，在 `.jsonl` 裡就是**位元組完全相同的兩行**。以雜湊當唯一鍵會讓 importer 的 `ON CONFLICT DO NOTHING` 在**首次匯入就靜默丟棄第二筆**，帳本少記一筆帳。行號是位置不是內容，位元組相同的兩行各有各的行號。
+- **逐字保全用 `bytea`，不用 `jsonb`。** `jsonb` 會正規化：重排 key、去空白、**重複 key 只留最後一個**。計費帳本上這第三條最危險 —— 實測 `{"qty": 1, "qty": 99}` 存進 `jsonb` 只剩 `{"qty": 99}`，數量被悄悄改掉。所以雜湊的輸入與逐字記錄都只能是 `raw_line_bytes`。
 - **軸與單位做成參照表 + FK，不做 CHECK 約束。** 日後新增單位是插一列，不是 `ALTER TABLE` —— 改 schema 會再撞到 deployment_boundary。
 - **append-only 用 trigger 擋 UPDATE / DELETE / TRUNCATE，不只靠 `GRANT`。** 表的擁有者繞得過 GRANT，繞不過 trigger。
 - **刻意不建的**：費率表（費率在 rate card，由權利人填；搬進資料庫會讓「未填前不得以 0 計價」散成兩處）、金額欄位（四捨五入位數與方式是權利人未定的商業決定，不預先落成 schema）、角色與 GRANT（與 DL580 既有帳號配置有關，屬擁有者）。
 
 ### 實跑驗證（沙盒，PostgreSQL 16.15）
 
-本容器內起臨時實例實際套用，不是只寫出來：
+本容器內起臨時實例實際套用，不是只寫出來。**修訂後重跑的實測輸出**（新建 `mrl_v2` 資料庫
+套用，未刪除任何既有 schema 或資料）：
 
-- 套用兩次皆 `rc=0`，第二次全是 `already exists, skipping` → **idempotent**
-- 建出 3 個表、`metering_unit` seed **7** 筆
-- 11 條約束測試：第 1 筆合法記錄 `INSERT 0 1`；第 2–11 筆全被擋，最終列數 **1**
-- 每一條都由**正確的**約束擋下（錯誤訊息逐條核對）：
-  `metering_ledger_qty_not_nan`、`metering_ledger_qty_not_negative`、
-  `metering_ledger_grantee_not_blank`、`metering_ledger_environment_not_blank`、
-  `metering_ledger_origin_signature`、`metering_ledger_axis_unit_fkey`、
-  `metering_ledger_source_line_sha256_key`（重複行），
-  以及 trigger 的 `LAW-2 append_only: UPDATE/DELETE/TRUNCATE ... 被禁止`
+| # | 檢查 | 實測輸出 |
+|---|---|---|
+| 1 | 套用兩次 | 皆 `rc=0`，第二次全是 `already exists, skipping` → **idempotent** |
+| 2 | 物件數 | `tables=3`、`units=7`、`triggers=4`、`ledger_rows=0` |
+| 3 | 雜湊欄已非唯一 | `uniq_on_sha256=0`（`pg_indexes` 查無 UNIQUE on `source_line_sha256`） |
+| 4 | 12 條約束，每條被**指名的**約束擋下 | 見下表 |
+| 5 | 位元組相同、行號不同的兩行 | `dup_rows=2  distinct_sha256=1  bytes_identical=true` → **兩筆都進得去** |
+| 6 | 同一 `(ledger, line_no)` 再插 | 被 `metering_ledger_source_identity` 擋 |
+| 7 | `ON CONFLICT (source_ledger_id, source_line_no) DO NOTHING` 重匯入 | `INSERT 0 0`、`after_reimport_rows=2` → **idempotent** |
+| 8 | 逐字保全 | `bytes_roundtrip_exact=true`、`jsonb_text_equals_input=false`，`jsonb_text={"qty": 1, "Mrliou_MRL_meter": "usage"}`（key 被重排、空白被去掉） |
+| 9 | 雜湊可重現 | `sha256_matches=true`（DB 端 `encode(sha256(raw_line_bytes),'hex')` = 入庫值；shell 端 `sha256sum` 同值） |
+| 10 | 重複 key 的資料遺失 | 輸入 `{"qty": 1, "qty": 99}` → `jsonb_kept={"qty": 99}`、`bytes_kept={"qty": 1, "qty": 99}` |
+| 11 | append-only 四個 trigger | `UPDATE`／`DELETE`／兩張表的 `TRUNCATE` 全被 `LAW-2 append_only: ... 被禁止` 擋，`rows_survived=3` |
+| 12 | 壞行表同一處理 | 位元組相同的兩筆壞行都進得去；重複身分被 `metering_ledger_malformed_source_identity` 擋，`malformed_rows=2` |
+
+12 條約束逐條對應的擋下者（錯誤訊息逐條核對，不是推論）：
+
+| 送進去的值 | 擋下它的約束 |
+|---|---|
+| 未知 `(axis, unit)` | `metering_ledger_axis_unit_fkey` |
+| `grantee = ''` / `grantee = '   '` | `metering_ledger_grantee_not_blank` |
+| `environment = ''` | `metering_ledger_environment_not_blank` |
+| `qty = -1` | `metering_ledger_qty_not_negative` |
+| `qty = '-Infinity'` | `metering_ledger_qty_not_negative` |
+| `qty = 'NaN'` | `metering_ledger_qty_finite`（見上：NaN 排在 Infinity 之上，故兩條都違反，PostgreSQL 回報這一條） |
+| `qty = 'Infinity'` | `metering_ledger_qty_finite` |
+| `origin_signature = 'SomeoneElse'` | `metering_ledger_origin_signature` |
+| `source_ledger_id = ''` | `metering_ledger_source_ledger_id_not_blank` |
+| `source_line_no = 0` | `metering_ledger_source_line_no_positive` |
+| `raw_line_bytes = NULL` | `null value in column "raw_line_bytes"` |
+| `meter_name = NULL` | `null value in column "meter_name"` |
 
 **這是沙盒 PostgreSQL 16.15 的結果。DL580 上要自己重跑一次再採信。**
+
+### 三-三、被推翻的三個保證（誠實更正，不刪原文）
+
+v1 初版我在 DDL 註解與本文件裡寫下三個保證，Codex 指出、我實跑證實三個都不成立：
+
+| 我原本寫的 | 實測輸出 | 更正 |
+|---|---|---|
+| 「原始那一行**逐字保全**」（指 `raw_line jsonb`） | key 重排 `{"b":1, "a":2}` → `{"a": 2, "b": 1}`；`('{ "a" : 1 }'::jsonb)::text = '{ "a" : 1 }'` 為 **false**；重複 key `{"a":1,"a":2}` → `{"a": 2}`（**丟值**） | 逐字保全移到新欄 `raw_line_bytes bytea`；`raw_line` 改標為查詢用正規化副本 |
+| 「讓從檔案重匯入成為 idempotent：**同一行不會變成兩筆**」（指 `source_line_sha256 UNIQUE`） | 兩行位元組相同時，`UNIQUE` 擋掉第二筆 → importer 的 `ON CONFLICT DO NOTHING` **首次匯入就靜默丟棄**第二筆 | 身分改成 `(source_ledger_id, source_line_no)`；雜湊的 `UNIQUE` 移除，欄位保留為完整性檢查 |
+| 「補上同一道防線，**否則鏡像會比正本寬鬆**」（指只有 `qty <> 'NaN'`） | `'Infinity'::numeric >= 0` 為 `t`、`<> 'NaN'` 為 `t`，**實際 INSERT 成功，`qty` 存成 `Infinity`** —— 鏡像確實比正本寬鬆 | 加 `qty < 'Infinity'::numeric` |
+
+第三條是我自己抓到 NaN 時漏掉的同一類缺陷。三條原文都留在版本歷史裡，不改寫。
 
 ## 四、連線程式：為什麼還沒寫
 
@@ -109,7 +152,8 @@ deployment_boundary:
 
 採 B 的話，要寫的是兩支，而且都極薄：
 
-1. **匯入器**：讀 `.jsonl` → 對每一行算 SHA-256 → `INSERT ... ON CONFLICT (source_line_sha256) DO NOTHING`。壞行進 malformed 表。可以重複跑。
+1. **匯入器**：讀 `.jsonl` → **記下每一行的行號** → 原始位元組進 `raw_line_bytes`、對它算 SHA-256 → `INSERT ... ON CONFLICT (source_ledger_id, source_line_no) DO NOTHING`。壞行進 malformed 表（同樣要帶行號）。可以重複跑。
+   - 修訂後多出一件事：**`source_ledger_id` 要怎麼寫由匯入器決定**（相對路徑？加上檔案本身的內容雜湊？）。欄位本身不限制格式，但同一個檔案在不同次匯入必須給出同一個值，否則 idempotency 會失效。這是第二節裁定 A／B／C 之後要一起定的細節，不影響「連線程式還沒寫」這個狀態。
 2. **報表讀取**：只 `SELECT`。表不存在就丟例外，不建表。
 
 另外兩件要一併決定的：
@@ -121,5 +165,7 @@ deployment_boundary:
 
 - 未改 `modules/MRL_SystemB_CommerceLayer/` 任何一個檔（而且那些檔在源頭，本分支在投影）
 - 未改 `registry/`、`.mrliou/`、既有 MIT 授權宣告
-- 未在任何地方執行 DDL 以外的資料庫操作；臨時實例已**停止**，未刪除
+- 未在任何地方執行 DDL 與驗證查詢以外的資料庫操作。2026-12-06 重跑驗證時**新建**了一個
+  測試資料庫 `mrl_v2` 來取得乾淨狀態，**沒有** `DROP` 任何既有 schema、資料庫或資料
+  （依「能用隔離達成的一律不刪」）。該臨時實例與兩個測試資料庫都保留，未刪除。
 - 本批交付是「設計 + DDL + 待裁定事項」，不含連線程式
