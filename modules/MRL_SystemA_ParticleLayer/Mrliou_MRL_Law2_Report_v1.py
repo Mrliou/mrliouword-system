@@ -60,6 +60,11 @@ KNOWN_ENVIRONMENTS = (ENV_SANDBOX, ENV_DL580, ENV_UNSPECIFIED)
 STATUS_PASS = "PASS"
 STATUS_FAIL = "FAIL"
 
+#: 來源可迭代物自己丟例外時，記在 failures 裡的 reason。
+#: 與某一列內容不可逆（RoundtripMismatch）分開命名：那是「這一列有問題」，
+#: 這是「後面還有幾列從此無從得知」，兩者的補救動作完全不同。
+SOURCE_FAILURE_REASON = "RowSourceFailure"
+
 
 def Mrliou_MRL_build_law2_report(
     adapter: Any,
@@ -82,8 +87,12 @@ def Mrliou_MRL_build_law2_report(
             呼叫端若需要「到 sample_n 就停」的有界消耗，傳 False：此時不會謊報
             總數，而是 total_rows=None、total_rows_known=False、coverage=None。
         catch_errors: 轉換過程中丟出的例外是否收進報告（預設 True，報告因此
-            永不丟例外）。傳 False 則例外原樣往外傳，型別與訊息都不被改寫——
-            既有的 verify_law2 需要這個行為來維持它原本的合約。
+            永不丟例外）。**來源 `rows` 自己在中途丟出的例外也算在內**：那時
+            報告仍然回傳，已驗完的結果留在裡面，來源失敗記成一筆
+            reason=SOURCE_FAILURE_REASON 的 failure，並且 source_failed=True、
+            total_rows_known=False——剩下有幾列無從得知，絕不補一個總數。
+            傳 False 則例外原樣往外傳，型別與訊息都不被改寫——既有的
+            verify_law2 需要這個行為來維持它原本的合約。
 
     Returns:
         報告字典。status 由實際結果決定；global_claim 只有在「全驗、總數已知、
@@ -101,7 +110,45 @@ def Mrliou_MRL_build_law2_report(
 
     bounded = sample_n is not None and not count_total
     selected_rows = islice(rows, max(0, sample_n)) if bounded else rows
-    for row in selected_rows:
+
+    # 來源用手動 next() 走，而不是 for：`for row in ...` 時來源自己丟出的例外
+    # （DB cursor 斷線、產生器內部出錯）會直接穿出這個函式，把已經驗完的
+    # failures 與三態計數一起帶走——已觀測到的違約因此查不到了，正是 LAW-2
+    # 「只定位、不刪除」要避免的事。catch_errors=True 的合約是報告永不丟
+    # 例外，而那個合約原本只擋住 adapter.roundtrip_check 的例外。
+    iterator = iter(selected_rows)
+    source_exhausted = False
+    source_failed = False
+    while True:
+        try:
+            row = next(iterator)
+        except StopIteration:
+            # bounded 時 iterator 是 islice，它用完**不等於**原來源走完：
+            # 抽一筆、來源還有三筆時，islice 一樣會 StopIteration，而原來源
+            # 下一次 next() 照樣吐得出東西。要確認來源真的空了只能多取一筆，
+            # 那就破壞了有界消耗。所以只有兩種情況算真的走完：沒有設上限，
+            # 或是驗到的筆數還沒到上限（來源先用完了）。其餘留 False，
+            # 不猜。
+            source_exhausted = (
+                not bounded or checked < max(0, sample_n or 0)
+            )
+            break
+        except Exception as exc:
+            if not catch_errors:
+                # 既有合約：例外原樣往外傳，型別與訊息都不被改寫。
+                raise
+            source_failed = True
+            failures.append(
+                {
+                    "located": f"row-source:after-row-{total_rows}",
+                    "reason": SOURCE_FAILURE_REASON,
+                    "detail": str(exc),
+                    "exception": type(exc).__name__,
+                    "source_provenance": None,
+                }
+            )
+            break
+
         if sample_n is not None and checked >= sample_n:
             # 已達抽樣上限：只計數，不再驗證，讓 total_rows 保持誠實。
             total_rows += 1
@@ -161,10 +208,15 @@ def Mrliou_MRL_build_law2_report(
     if bounded and checked >= max(0, sample_n):
         stopped_early = True
 
-    # stopped_early 表示為了有界消耗而提前停下，剩下有幾列無從得知。
-    # 此時絕不猜一個總數：寧可明說「總數未知」，也不要讓局部看起來像全局。
-    total_rows_known = not stopped_early
-    sampled = stopped_early or (sample_n is not None and total_rows > checked)
+    # stopped_early 表示為了有界消耗而提前停下，source_failed 表示來源中途
+    # 死掉；兩者剩下有幾列都無從得知。此時絕不猜一個總數：寧可明說「總數
+    # 未知」，也不要讓局部看起來像全局。來源死掉時同樣不得自稱「全驗」。
+    total_rows_known = not stopped_early and not source_failed
+    sampled = (
+        stopped_early
+        or source_failed
+        or (sample_n is not None and total_rows > checked)
+    )
     total_value: Optional[int] = total_rows if total_rows_known else None
     coverage: Optional[float] = None
     if total_rows_known:
@@ -186,6 +238,12 @@ def Mrliou_MRL_build_law2_report(
         "sampled": sampled,
         "coverage": coverage,
         "global_claim": total_rows_known and not sampled and not failures,
+        # 來源是否真的走完。只有「確定走完」才為 True：抽樣到達上限時留
+        # False，因為那時來源還有沒有下一筆無從得知（確認就得多取一筆）。
+        # source_failed 為 True 時「總數未知」的原因是來源中途失敗，不是為了
+        # 有界消耗提前停止——兩者不得混為一句話。
+        "source_exhausted": source_exhausted,
+        "source_failed": source_failed,
         # 結果：由實際狀況決定，失敗全部列出不截斷
         "status": status,
         "failures": failures,
@@ -208,6 +266,9 @@ def Mrliou_MRL_format_law2_report(report: Mapping[str, Any]) -> str:
         scope = f"全驗 {checked} 列"
     elif report.get("total_rows_known"):
         scope = f"抽樣 {checked}/{total} 列（覆蓋率 {report.get('coverage')}）"
+    elif report.get("source_failed"):
+        # 總數未知的原因要講對：來源死掉與有界抽樣的補救動作完全不同。
+        scope = f"驗了 {checked} 列（總數未知：來源中途失敗，見 failures）"
     else:
         scope = f"抽樣 {checked} 列（總數未知：為有界消耗提前停止）"
 

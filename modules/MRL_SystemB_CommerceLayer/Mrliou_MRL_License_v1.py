@@ -196,6 +196,16 @@ def Mrliou_MRL_read_network_phase(
     return mapped, True
 
 
+#: .mrliou/authority-lock.json 的 invariant 要求的宣告欄位（origin_signature
+#: 另由 LAW-0 的別名正規化把關，所以不在這一組裡）。缺一不可，而且必須是真
+#: 的有值的字串——見 MrliouMRLGrant.__post_init__ 的註解。
+AUTHORITY_LOCK_FIELDS: Tuple[str, ...] = (
+    "artifact_owner",
+    "source_repo",
+    "projection_role",
+)
+
+
 @dataclass(frozen=True)
 class MrliouMRLGrant:
     """一份授權。
@@ -232,12 +242,21 @@ class MrliouMRLGrant:
         object.__setattr__(self, "axes", tuple(self.axes))
         object.__setattr__(self, "scope", tuple(self.scope))
 
-        if not str(self.grantee).strip():
-            raise MrliouMRLGrantError("grantee must not be empty")
-        for required in ("artifact_owner", "source_repo", "projection_role"):
-            if not str(getattr(self, required)).strip():
+        # 宣告必須真的是宣告。原本用 `str(x).strip()` 檢查：str(None) 是
+        # "None"、str(123) 是 "123"，兩個都非空，於是 artifact_owner=None 的
+        # 授權通得過，四欄宣告等於沒有宣告——而這四欄正是用來分辨「授權的
+        # 投影」與「冒名的根權威」的，形同把那道區分讓掉。
+        # 所以要求非空白的 str，其他型別一律不接受（bool 也不是宣告）。
+        if not isinstance(self.grantee, str) or not self.grantee.strip():
+            raise MrliouMRLGrantError(
+                f"grantee must be a non-empty string, got {self.grantee!r}"
+            )
+        for required in AUTHORITY_LOCK_FIELDS:
+            value = getattr(self, required)
+            if not isinstance(value, str) or not value.strip():
                 raise MrliouMRLGrantError(
-                    f"authority-lock invariant: {required} must be declared"
+                    f"authority-lock invariant: {required} must be declared "
+                    f"as a non-empty string, got {value!r}"
                 )
         if not self.axes:
             raise MrliouMRLGrantError("at least one commerce axis is required")
