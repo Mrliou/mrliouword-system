@@ -398,6 +398,62 @@ class Minor5MoneyArithmeticMustBeExact(unittest.TestCase):
                 self.assertIn("用量加總無法精確計算", text)
                 self.assertNotIn("只計量不計價", text)
 
+    def test_a_filled_rate_is_never_reported_as_未填費率(self):
+        """CodeRabbit 在 PR #102 抓到的：算不出精確值時逐列印「未填費率」，
+        而 `entry["rate"]` 明明是填了的——又是一句不實陳述，由本 PR 新寫的
+        精確運算路徑產生。
+        """
+        huge = "1." + "0" * (MONEY_EXACT_PREC + 10) + "1"
+        report = Mrliou_MRL_build_commerce_report(
+            artifacts=[], environment=ENV_SANDBOX,
+            usage_records=_one_usage(qty=3), rate_card=_priced_card(rate=huge),
+        )
+        entry = report["usage"][0]
+        self.assertEqual(entry["amount_state"], "uncomputable")
+        self.assertIsNone(entry["amount"])
+        # 證明不是空測：費率確實在 entry 裡，而且就是那個填進去的值。
+        self.assertEqual(entry["rate"], huge)
+        text = Mrliou_MRL_format_commerce_report(report)
+        self.assertIn("無法精確計算", text)
+        self.assertNotIn("未填費率", text)
+
+    def test_each_reason_for_a_missing_amount_reads_differently(self):
+        """三種「沒有金額」要分得開：沒有可採用費率表／費率未填／算不出。"""
+        cases = (
+            (None, "no_usable_rate_card", "未計價（無可採用費率表）"),
+            (_priced_card(rate="0.5", axis=AXIS_CORPUS, unit="seat_year"),
+             "rate_missing", "未填費率"),
+        )
+        for card, state, wording in cases:
+            with self.subTest(state=state):
+                report = Mrliou_MRL_build_commerce_report(
+                    artifacts=[], environment=ENV_SANDBOX,
+                    usage_records=_one_usage(qty=3), rate_card=card,
+                )
+                entry = report["usage"][0]
+                self.assertEqual(entry["amount_state"], state)
+                self.assertIn(wording,
+                              Mrliou_MRL_format_commerce_report(report))
+
+    def test_a_priced_row_is_marked_priced(self):
+        report = Mrliou_MRL_build_commerce_report(
+            artifacts=[], environment=ENV_SANDBOX,
+            usage_records=_one_usage(qty=3), rate_card=_priced_card(rate="0.5"),
+        )
+        entry = report["usage"][0]
+        self.assertEqual(entry["amount_state"], "priced")
+        self.assertEqual(entry["amount"], "1.5")
+
+    def test_legacy_entry_without_amount_state_keeps_old_wording(self):
+        report = Mrliou_MRL_build_commerce_report(
+            artifacts=[], environment=ENV_SANDBOX,
+            usage_records=_one_usage(qty=3), rate_card=None,
+        )
+        legacy = dict(report)
+        legacy["usage"] = [{k: v for k, v in report["usage"][0].items()
+                            if k != "amount_state"}]
+        self.assertIn("未填費率", Mrliou_MRL_format_commerce_report(legacy))
+
     def test_axis_units_cover_every_axis(self):
         """Minor#13 的同形保險：這個檔案裡的軸別常數不是空的。"""
         self.assertEqual(len(COMMERCE_AXES), 4)

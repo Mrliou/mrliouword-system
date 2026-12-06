@@ -347,12 +347,18 @@ def Mrliou_MRL_build_commerce_report(
                 # 哪個環境產生的用量，逐列講明：混環境不再被合成一個數字。
                 "environment": record_env,
                 "qty": str(qty),
+                # 這一列為什麼沒有金額，逐列講明。只看 amount is None 會把
+                # 三種完全不同的狀況印成同一句「未填費率」：沒有可採用的
+                # 費率表、費率真的沒填、以及費率填了但算不出精確值。
+                # 後兩者差別很大——費率明明填了卻說「未填費率」是不實陳述。
+                "amount_state": "no_usable_rate_card",
             }
             if rate_card_usable and rate_card is not None:
                 try:
                     rate = Mrliou_MRL_rate(rate_card, axis, unit)
                 except MrliouMRLCommerceError as exc:
                     entry["amount"] = None
+                    entry["amount_state"] = "rate_missing"
                     entry["unpriced_reason"] = str(exc)
                     unpriced.append(
                         {
@@ -387,6 +393,7 @@ def Mrliou_MRL_build_commerce_report(
                         # 這一筆不進 unpriced——單價是填了的，講成「未填費率」
                         # 會是另一個不實陳述。
                         entry["amount"] = None
+                        entry["amount_state"] = "uncomputable"
                         entry["unpriced_reason"] = str(exc)
                         failures.append(
                             {
@@ -401,6 +408,7 @@ def Mrliou_MRL_build_commerce_report(
                         amount_sum = None
                     else:
                         entry["amount"] = str(amount)
+                        entry["amount_state"] = "priced"
                         entry["currency"] = currency
                         amount_sum = running
             usage.append(entry)
@@ -559,10 +567,18 @@ def Mrliou_MRL_format_commerce_report(report: Mapping[str, Any]) -> str:
 
     for entry in report.get("usage", []):
         amount = entry.get("amount")
-        if amount is None:
-            shown = "未填費率"
-        else:
+        state = entry.get("amount_state")
+        if amount is not None:
             shown = f"{amount} {entry.get('currency') or ''}".strip()
+        elif state == "uncomputable":
+            # 費率是填了的，算不出精確值是另一件事。
+            shown = "無法精確計算（費率已填；見 failures）"
+        elif state == "no_usable_rate_card":
+            # 沒有可採用的費率表時，這一列的費率「有沒有填」根本還沒被問到。
+            shown = "未計價（無可採用費率表）"
+        else:
+            # state == "rate_missing"，或舊版報告沒有這個欄位（退回舊措辭）。
+            shown = "未填費率"
         lines.append(
             f"  用量      : [{entry.get('environment')}]"
             f" {entry['axis']}/{entry['unit']}"

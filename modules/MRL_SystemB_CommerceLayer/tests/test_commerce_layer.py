@@ -592,9 +592,12 @@ class ReportHonesty(unittest.TestCase):
                  "environment": ENV_SANDBOX},
             ],
         )
+        # amount_state 於 PR #102 加入：沒有可採用的費率表時，這一列的費率
+        # 「有沒有填」還沒被問到，不能印成「未填費率」。斷言仍是完整相等。
         self.assertEqual(report["usage"], [
             {"axis": AXIS_PARTICLE, "unit": "sdk_call",
-             "environment": ENV_SANDBOX, "qty": "15"}
+             "environment": ENV_SANDBOX, "qty": "15",
+             "amount_state": "no_usable_rate_card"}
         ])
         self.assertIsNone(report["amount_total"])
         self.assertIsNone(report["currency"])
@@ -1142,9 +1145,11 @@ class Pr99ReviewRegressions(unittest.TestCase):
             report["usage"],
             [
                 {"axis": AXIS_PARTICLE, "unit": "sdk_call",
-                 "environment": ENV_DL580, "qty": "1"},
+                 "environment": ENV_DL580, "qty": "1",
+                 "amount_state": "no_usable_rate_card"},
                 {"axis": AXIS_PARTICLE, "unit": "sdk_call",
-                 "environment": ENV_SANDBOX, "qty": "100"},
+                 "environment": ENV_SANDBOX, "qty": "100",
+                 "amount_state": "no_usable_rate_card"},
             ],
         )
         self.assertEqual(

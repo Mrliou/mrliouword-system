@@ -83,14 +83,21 @@ $ git log -1 --format='%s' origin/main
 | 6 | 修 Minor#12 時寫 `source_exhausted = True`，而抽樣時 `iterator` 是 `islice`，它用完不等於原來源走完——那個欄位在說謊 | Codex 在 PR #102 上（P2） | `test_sampling_limit_is_not_reported_as_source_exhaustion`，並附「原來源確實還有下一筆」的斷言 |
 | 7 | **修 Minor#5 的過程中重新製造了 Minor#12 的形狀**：讓 `Mrliou_MRL_sum_usage` 會丟 typed 例外，卻沒有在報告那一側接——加總放不下時整份報告連已收集的 artifact failures 一起消失 | Codex 在 PR #102 上（P2） | 報告包住 `sum_usage`，記成 `located="usage:sum"` 的 failure，並新增 `usage_total_failed` 欄位與對應金額行；`test_usage_sum_precision_failure_does_not_discard_the_report` 兩個分支都驗 |
 
+| 8 | 逐列輸出只看 `amount is None` 就印「未填費率」——費率明明填了、只是算不出精確值，又是一句不實陳述，同樣由本 PR 新寫的精確運算路徑產生 | CodeRabbit 在 PR #102 上（Minor） | `entry["amount_state"]` 四態（`priced` / `rate_missing` / `uncomputable` / `no_usable_rate_card`），格式化逐態分開講；`test_a_filled_rate_is_never_reported_as_未填費率` 等四條 |
+
 第 7 則最值得記：**我在修一個缺陷的同時，把同一個缺陷的形狀搬到了別的地方。**
 Minor#12 的內容就是「報告不得被來源的失敗帶走」，而我為了 Minor#5 新增的例外
 正好製造了一條新的「報告被失敗帶走」路徑。自己剛寫完的規則，自己在同一個
 commit 裡違反——形狀與 2026-09-22「第四次發生在正在寫這條規則的那次提交裡」
 完全一樣。擋著它的不是自覺，是 Codex 的審查與現在這兩條測試。
 
-第 6、7 則也說明一件事：第六節 6.6 寫的「不證明六條之外沒有同類缺陷」是對的，
-而且反例不只來自既有程式，也來自**我這次新寫的程式**。
+第 6、7、8 則也說明一件事：第六節 6.6 寫的「不證明六條之外沒有同類缺陷」是
+對的，而且反例不只來自既有程式，也來自**我這次新寫的程式**——三條都是。
+
+第 8 則另外暴露一個模式：這整個 PR 要修的就是「報告不得對沒發生的事下斷言」，
+而我自己新增的三條路徑（`source_exhausted`、`sum_usage` 的例外、逐列的
+「未填費率」）各自製造了一句新的不實陳述。**我能說出那條規則，卻在實作時
+一再違反它。** 擋著它的是兩個審查機器人與現在這些測試，不是我的自覺。
 
 第 3、4 則與 `2026-09-22` 紀錄的觀測重點第 1 條**同形**：
 **在指令執行前就寫下結果**。我是從「這個數字應該會超過 28 位」直接寫出斷言，
@@ -168,6 +175,7 @@ $ python3 -m pytest modules/MRL_SystemB_CommerceLayer/tests modules/MRL_SystemA_
 修改前（012ba21）：     89 passed, 25 subtests passed
 六條修完（e60a913）：  120 passed, 78 subtests passed
 修 Codex 兩條之後：    123 passed, 80 subtests passed
+修 CodeRabbit 之後：   127 passed, 82 subtests passed
 ```
 
 ### 6.3b Codex 在 PR #102 抓到的兩條（我自己製造的）修正後實測
@@ -251,6 +259,8 @@ tests/test_commerce_layer.py     before=84 after=85
 | 新 PR | 已開：#102 | `gh api pulls/102` 實測 `state=open changed_files=9 additions=1057 deletions=24 mergeable=true`；首個 commit `e60a913` |
 | Codex F1 `source_exhausted` 謊報 | 已修、已驗 | 抽樣達上限時留 `False`；來源比上限短時才為 `True` |
 | Codex F2 `sum_usage` 例外讓報告消失 | 已修、已驗 | 報告包住 `sum_usage`，新增 `usage_total_failed` 與對應金額行 |
+| CodeRabbit「費率已填卻印未填費率」 | 已修、已驗 | 新增 `amount_state` 四態與逐態措辭；兩條既有的完整 dict 斷言補上新欄位，斷言仍是完整相等，沒有放寬 |
+| CodeRabbit 另兩條 | 與 Codex F1／F2 同一條 | CodeRabbit 自己把那兩則標記為 `✅ Addressed in commit 5ec07d6` |
 | **未處理：** 報告自身迭代 `artifacts` / `usage_records` 的同形缺口 | 未處理 | 已實測成立（delta 4）。不在擁有者定義的六條內，依完成即停止不自行延伸；已寫入 PR 本文等候裁示 |
 | **未處理：** `priced` 語意加嚴的下游影響 | 未處理 | 我加了 `amount_total is not None` 這一項。本機 120 條測試全過，但倉庫外的呼叫端我驗不了 |
 | **未處理：** `MONEY_EXACT_PREC` 的實務級距 | 未處理 | 等權利人填入真實費率（delta 3） |
