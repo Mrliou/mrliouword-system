@@ -1,0 +1,194 @@
+# MRL 商業層移植到 source_of_truth — DL580 執行指引 v1
+
+- 日期：2026-12-05
+- origin_signature: MrLiouWord
+- source_of_truth：`dofaromg/mrliouword-system`
+- organization_projection：`Mrliou/mrliouword-system`（已確認 `fork: true`，`parent` 與 `source` 皆為源頭）
+
+本文件取代先前只存在 scratchpad 的交付說明（換容器即消失）。
+所有數字皆為 2026-12-05 實跑所得；**量測來源已逐項標明**，沙盒數字不得當成 DL580 實機數字。
+
+---
+
+## 一、待移植的內容在哪裡
+
+| 項目 | 值 |
+|---|---|
+| 載體 commit | `26e4154f2e9484d8868ecd85e6cdbf0dcb02aefb` |
+| 所在分支 | `Mrliou/mrliouword-system` 的 `transport/to-source/mrl-commerce-layer` |
+| parent | `49cb02b`（當時的源頭 main） |
+| author / committer | `Mr.liou <217537952+dofaromg@users.noreply.github.com>` |
+| 建立時間 | 2026-10-16T17:22:02Z |
+| 規模 | 25 檔（新增 20 / 修改 5 / **刪除 0**）、+4399 / −20 |
+
+### 警告：這是 SystemB 的唯一副本
+
+`feat/mrl-commerce-layer` 已於 `c71396c`（`revert(mrl): 撤出 SystemB 商業層與商業文件，
+本 PR 只留 SystemA 權威修正`）把商業層撤出，投影 main 也沒有。
+以 GitHub contents API 逐 ref 查 `modules/MRL_SystemB_CommerceLayer/`：
+
+| ref | 結果 |
+|---|---|
+| `main`（`e2efec0`） | 404 |
+| `feat/mrl-commerce-layer`（`59828c2`） | 404 |
+| `transport/to-source/mrl-commerce-layer`（`26e4154`） | **存在** |
+
+→ SystemB 商業層、`MRL_LICENSE_v1.md`、SystemB registry pattern、
+`.github/workflows/mrl-systemb-commercelayer.yml` 只掛在這一條 ref 上。
+**不可對這條分支 force-push、rebase、刪除。**
+
+---
+
+## 二、源頭現況與可套用性（本容器 git 實測）
+
+| 檢查 | 指令 | 結果 |
+|---|---|---|
+| 源頭 main | `git ls-remote` | `de50a03661fa677a06528416ea59e1c9e3a6d4af` |
+| `49cb02b` 是否仍為源頭 main 祖先 | `git merge-base --is-ancestor` | **ANCESTOR_YES** |
+| merge-base(源頭 main, `26e4154`) | `git merge-base` | `49cb02b` |
+| PR 差異檔數（三點差異） | `git diff --name-only de50a03...26e4154` | **25** |
+| 其中刪除 | `git diff --diff-filter=D` | **0**（20 A / 5 M） |
+| 源頭自 `49cb02b` 以來改動 | `git diff --name-only 49cb02b..de50a03` | 8 檔 |
+| 與移植 25 檔的重疊 | `comm -12` | **0（完全不重疊）** |
+| 試合併 | `git merge-tree --write-tree` | **exit=0，無衝突** |
+
+**結論：`26e4154` 可直接對現在的源頭 main 開 PR，差異仍是乾淨的 25 檔，不需要重新套 patch。**
+
+### 源頭「尚未收到」的實證
+
+對 `raw.githubusercontent.com/dofaromg/mrliouword-system/main/` 逐檔探測：
+`modules/MRL_SystemB_CommerceLayer/__init__.py`、
+`modules/MRL_SystemA_ParticleLayer/Mrliou_MRL_Identity_v1.py`、
+`docs/commerce/Mrliou_MRL_授權宣告矛盾盤點_v1.md`、
+`registry/patterns/mrl_MRL_SystemB_CommerceLayer_v1.0.yaml`、
+`MRL_LICENSE_v1.md` → **全部 404**。
+
+對照組（證明 404 是真「不存在」而非讀不到）：同主機同分支
+`README.md`、`CLAUDE.md`、`pytest.ini`、`registry/system_registry.yaml`、
+`.mrliou/authority-lock.json` → **全部 200**。
+
+---
+
+## 三、兩條可以收尾的路
+
+### 路線 A（建議，最省事）：跨 fork 直接開 PR，不需再推任何東西
+
+投影是源頭的 fork，傳輸分支已經在投影上，所以可以直接開 fork → upstream 的 PR：
+
+- base：`dofaromg/mrliouword-system` 的 `main`
+- compare：`Mrliou/mrliouword-system` 的 `transport/to-source/mrl-commerce-layer`
+
+比較頁 URL（標準跨 fork 語法）：
+
+```
+https://github.com/dofaromg/mrliouword-system/compare/main...Mrliou:mrliouword-system:transport/to-source/mrl-commerce-layer?expand=1
+```
+
+> 本容器的 agent proxy 對 github.com HTML 回 403，**此 URL 未經本 session 實測**；
+> fork 關係與差異內容已實測（見第二節）。
+
+### 路線 B：在 DL580 上推一條分支到源頭，再開 PR
+
+```bash
+cd D:\mrl
+git clone https://github.com/dofaromg/mrliouword-system.git mrliouword-system-to-source
+cd mrliouword-system-to-source
+git remote add projection https://github.com/Mrliou/mrliouword-system.git
+git fetch projection transport/to-source/mrl-commerce-layer
+git checkout -b mrl/commerce-layer-to-source FETCH_HEAD
+git push -u origin mrl/commerce-layer-to-source
+```
+
+**路線 B 目前缺憑證，見第四節。**
+
+---
+
+## 四、DL580 實機現況（經 Bridge 讀取，非沙盒推測）
+
+通路：`bridge.mrliouword.com`（Bridge v3.1.0），擁有者持有 API key，
+認證走 `x-api-key` 標頭。**金鑰不入倉庫。**
+可用路由：`/health /version /MRL_pg /MRL_tables /MRL_ls /MRL_cat /MRL_run /MRL_redis_cmd /MRL_sysinfo /MRL_write /MRL_audit`
+
+| 項目 | Bridge 回報值 |
+|---|---|
+| hostname / platform | `MRL-DL580` / `win32` / x64 |
+| Node | v20.11.1 |
+| git | **git version 2.43.0.windows.1（已安裝）** |
+| gh CLI | `C:\Program Files\GitHub CLI\gh.exe`（已安裝） |
+| **gh 登入狀態** | **未登入任何 GitHub host** |
+| `credential.helper`（global） | **未設定** |
+| `user.email`（global） | `z814241@gmail.com` |
+| 磁碟 | C: free 112.01 GB／D: free 2760.80 GB |
+
+→ **DL580 目前無法推送到 GitHub。** 走路線 B 之前，擁有者需自行在 DL580 上建立推送憑證
+（例如在實機互動式執行 `gh auth login`）。**憑證不可貼進對話、不可寫進倉庫**
+（本倉庫為 public 且有 fork，提交即無法撤回）。
+
+### 既有 clone `D:\mrl\mrliouword-system` 不要重用
+
+| 檢查 | 結果 |
+|---|---|
+| origin | `https://github.com/dofaromg/mrliouword-system.git`（即源頭） |
+| 當前分支 / HEAD | `main` / `784addec49c01bd6a8be3ea5378006431fd5993d` |
+| reflog | 只有一筆：2026-10-25 18:15:08 +0800 `clone:` |
+| 未推送 commit | 無（`git log origin/main..HEAD` 空） |
+| `.git/index` | **不存在**（`.git` 內只有 config / description / HEAD / hooks / info / logs / objects / packed-refs / shallow） |
+| `git status --porcelain` | 943 行，**全部是 `D`** |
+| 檔案實體 | **都在磁碟上**（`.mrliou/` 13 個項目，`authority-lock.json` 1.4KB 在） |
+| clone 型態 | **shallow**（有 `.git/shallow`） |
+
+**那 943 筆 `D` 是「索引不存在」造成的假象，不是有人 staged 大量刪除。
+沒有刪除發生、沒有東西被 staged、源頭沒有風險。**
+但此 clone 是 shallow 且 `origin/main` 停在 `784adde`（GitHub 已是 `de50a03`），
+推新分支容易被拒，所以路線 B 要**另開新 clone**，不要動這一個。
+
+---
+
+## 五、另一項分歧紀錄：治理正本只在源頭
+
+`CLAUDE.md`（源頭 main 12,241 bytes）與 `Mrliou_claude.md`（canonical）在源頭存在（HTTP 200），
+**投影 main 的樹中沒有**，且投影 main 的歷史中**從未出現過**此檔
+（`git log e2efec0 -- CLAUDE.md` 無輸出；動到它的 commit 只在傳輸分支上可達，
+那是源頭血脈的歷史）。**不是刪除事件**，是兩邊歷史本來就分歧。
+
+---
+
+## 六、PR 合併之後要補的收尾
+
+兩個 `registry/patterns/` 檔（`mrl_MRL_SystemA_ParticleLayer_v0.1.yaml`、
+`mrl_MRL_SystemB_CommerceLayer_v1.0.yaml`）：
+
+1. `location.landed_via.pull_request`：`"pending"` → 真正的 PR 編號
+   （例如 `dofaromg/mrliouword-system#N`）
+2. `location.landed_via.carrier_branch` / `carrier_hosted_on` / `carrier_role`：
+   標成歷史紀錄，**不刪除欄位**
+
+`location.in_source_of_truth` 依擁有者 2026-12-05 裁定**維持 `true`**，不改動。
+
+---
+
+## 七、推送前要在 DL580 上重跑的驗證
+
+```bash
+python3 -m unittest discover -s modules/MRL_SystemB_CommerceLayer/tests -v
+python3 -m unittest discover -s modules/MRL_SystemA_ParticleLayer/tests -p 'test_law_contract_regressions.py' -v
+```
+
+本容器的限制（**必須誠實記錄，不可寫成通過**）：PyPI 出口被擋，`import pytest` 不可用；
+`modules/MRL_SystemA_ParticleLayer/tests/test_particle_layer.py` 第 7 行 `import pytest`
+會讓整體 discover 報錯。該檔與移植的 25 檔無關，且與源頭 main 逐位元組相同。
+**DL580 上要重新量，不可抄本容器的數字。**
+
+---
+
+## 八、必須遵守的邊界
+
+- **LAW-2 NO_DELETE**：只新增、只定位；不刪除、不覆蓋任何既有函式、欄位、文件或測試
+- 不動 `registry/system_registry.yaml` 與 `registry/rules/naming_rules_v1.yaml`（`status: stable_locked`）
+- 不動既有 MIT 授權宣告（`pyproject.toml`、`README_SDK.md`、`CONTRIBUTING.md`、
+  `particle-chat-v42/package.json`）——`MRL_LICENSE_v1.md` 只是草案
+- 不 rebase、不 amend、不 force-push、不改寫既有歷史
+- commit 作者 `Mr.liou <217537952+dofaromg@users.noreply.github.com>`
+- 憑證絕不提交；沙盒結果不得寫成 DL580 實機結果
+- 任何刪除都要先查清楚、列出來、問兩次；能用暫停／關閉／隔離達成的，一律不刪
+- 數字只能從指令輸出抄，不可先寫結論再跑
