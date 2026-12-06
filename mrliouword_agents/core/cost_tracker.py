@@ -26,8 +26,9 @@ class CostTracker:
         """載入成本記錄"""
         if self.storage_file.exists():
             with open(self.storage_file, "r") as f:
-                data: Dict = json.load(f)
-                return data
+                # mypy no-any-return：json.load 回傳 Any，改走具型別的本地變數
+                loaded: Dict = json.load(f)
+                return loaded
         return {"total_cost": 0, "sessions": []}
 
     def _save_costs(self):
@@ -69,6 +70,7 @@ class CostTracker:
 
     def get_total_cost(self) -> float:
         """獲取總成本"""
+        # mypy no-any-return：dict 取值是 Any，float() 對 float 為恆等，行為不變
         return float(self.costs["total_cost"])
 
     def get_daily_cost(self, date: Optional[str] = None) -> float:
@@ -79,6 +81,7 @@ class CostTracker:
             for s in self.costs["sessions"]
             if s["timestamp"].startswith(target_date)
         )
+        # mypy no-any-return：sum() 對 Any 元素回傳 Any，float() 為恆等
         return float(daily_cost)
 
     def generate_report(self) -> str:

@@ -10,7 +10,7 @@ from html import escape
 import json
 from math import asin, cos, radians, sin, sqrt
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Union
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Union, cast
 from uuid import uuid4
 
 
@@ -78,7 +78,9 @@ class ParticleGlobe:
         self._particle_index: Dict[str, List[str]] = {}
 
     @staticmethod
-    def _validate_coordinate(latitude: Any, longitude: Any, altitude: Any) -> None:
+    def _validate_coordinate(
+        latitude: float, longitude: float, altitude: float
+    ) -> None:
         if latitude is None or longitude is None:
             raise ValueError("latitude and longitude are required")
         if not -90 <= latitude <= 90:
@@ -103,9 +105,13 @@ class ParticleGlobe:
             return point
 
         if isinstance(point, dict):
-            latitude: Any = point.get("latitude", point.get("lat"))
-            longitude: Any = point.get("longitude", point.get("lng", point.get("lon")))
-            altitude: Any = point.get("altitude", point.get("alt", 0.0))
+            # mypy arg-type：dict.get 回傳 Any | None，但這條路徑本就要求三者可轉
+            # float；cast 只標註型別，不改執行期行為（None 仍會在 float() 處 TypeError）
+            latitude = cast(float, point.get("latitude", point.get("lat")))
+            longitude = cast(
+                float, point.get("longitude", point.get("lng", point.get("lon")))
+            )
+            altitude = cast(float, point.get("altitude", point.get("alt", 0.0)))
             timestamp = point.get("timestamp") or _utc_now()
             meta = dict(default_meta or {})
             meta.update(point.get("meta", {}))
@@ -348,6 +354,8 @@ class ParticleGlobe:
         binding.lifecycle["updated_at"] = event.timestamp
         return binding.to_dict()
 
+    # mypy dict-item：回傳含 particle_id(str) 與 scale(float)，
+    # 原宣告 Dict[str, float] 與實際回傳不符，更正為 Dict[str, Any]
     def scale_particle(self, particle_id: str, factor: float) -> Dict[str, Any]:
         """縮放粒子結構。"""
 
@@ -359,6 +367,7 @@ class ParticleGlobe:
         binding.lifecycle["updated_at"] = _utc_now()
         return {"particle_id": particle_id, "scale": next_scale}
 
+    # mypy dict-item：同上，回傳含 particle_id(str)
     def set_zoom(self, particle_id: str, zoom: float) -> Dict[str, Any]:
         """設定粒子縮放倍率。"""
 

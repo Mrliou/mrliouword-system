@@ -55,8 +55,12 @@ class MrliouwordConfig(PydanticBaseSettings):
     log_format: str = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 
     # API 設定
-    # 綁全介面是容器化部署的刻意選擇（docker-compose.yml 的 uvicorn --host 0.0.0.0、
-    # config/default.yaml 皆同），且可用 API_HOST 環境變數覆寫。
+    # bandit B104(hardcoded_bind_all_interfaces)：綁定 0.0.0.0 是刻意的 ——
+    # 本 SDK 的 API server 需要對外提供服務（容器與 DL580 實機皆由外部連入），
+    # 綁 127.0.0.1 會讓服務只剩本機可達，是行為變更而非修正。
+    # 實際綁定位址可由環境變數 API_HOST 覆寫，部署端要收斂時設它即可。
+    # 同一個選擇也寫在 docker-compose.yml（uvicorn --host 0.0.0.0）與
+    # config/default.yaml，三處一致；這兩個出處由 feat/MRL_Api_Server 查得。
     api_host: str = Field(default="0.0.0.0", validation_alias="API_HOST")  # nosec B104
     api_port: int = Field(default=8000, validation_alias="API_PORT")
     api_workers: int = Field(default=4, validation_alias="API_WORKERS")

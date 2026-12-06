@@ -94,8 +94,9 @@ class ParticleRuntimeMemory:
         if not self.particle_dict_path.exists():
             return {"particles": {}}
         with open(self.particle_dict_path, "r", encoding="utf-8") as file:
-            data: Dict[str, Any] = json.load(file)
-            return data
+            # mypy no-any-return：json.load 回傳 Any，改走具型別的本地變數
+            particle_dict: Dict[str, Any] = json.load(file)
+        return particle_dict
 
     def _default_warehouse_registry(self) -> Dict[str, Any]:
         return {
@@ -118,6 +119,7 @@ class ParticleRuntimeMemory:
         if not self._warehouse_registry_path.exists():
             return self._default_warehouse_registry()
         with open(self._warehouse_registry_path, "r", encoding="utf-8") as file:
+            # mypy no-any-return：同上，讓回傳型別與宣告一致
             registry: Dict[str, Any] = json.load(file)
 
         categories = registry.setdefault("categories", {})

@@ -13,7 +13,11 @@ class MrliouwordWorkflowOptimizer(BaseAgent):
     def __init__(self, model: Optional[str] = None):
         super().__init__(name="WorkflowOptimizer", model=model)
 
-    async def execute(
+    # mypy override：BaseAgent.execute 宣告為 async def -> AsyncGenerator
+    # （本體無 yield，型別是 Coroutine[..., AsyncGenerator]），子類是真的
+    # async generator 且把參數收窄為具名參數，兩者在型別上必然不相容。
+    # 這是刻意的介面設計，改基底類別簽章會影響所有繼承者，故在此標註忽略。
+    async def execute(  # type: ignore[override]
         self, workflow_path: str, optimization_level: str = "standard"
     ) -> AsyncGenerator[str, None]:
         """
