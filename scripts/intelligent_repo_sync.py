@@ -118,6 +118,18 @@ class IntelligentRepoSync:
 
         logger.info("IntelligentRepoSync initialized")
     
+    @staticmethod
+    def _pattern_terms(patterns) -> List[str]:
+        """Adapt extractor mappings for list consumers without rewriting evidence."""
+        if isinstance(patterns, dict):
+            terms = []
+            for category, matches in patterns.items():
+                terms.append(category)
+                terms.extend(matches)
+        else:
+            terms = list(patterns)
+        return list(dict.fromkeys(terms))
+
     def _load_config(self) -> Dict:
         """Load configuration from YAML file"""
         if not os.path.exists(self.config_path):
