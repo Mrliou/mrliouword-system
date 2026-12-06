@@ -12,12 +12,36 @@
 name: "CodeQL Advanced"
 
 on:
-  push:
-    branches: [ "main" ]
-  pull_request:
-    branches: [ "main" ]
-  schedule:
-    - cron: '19 11 * * 1'
+  # ── 休眠中：只能手動觸發（2026-12-05）────────────────────────────────
+  # 原因（逐字引用本 workflow 的 job 日誌，非推測）：
+  #
+  #   ##[error]Code Scanning could not process the submitted SARIF file:
+  #   CodeQL analyses from advanced configurations cannot be processed
+  #   when the default setup is enabled
+  #   ...
+  #   CodeQL job status was configuration error.
+  #
+  # 本倉庫同時開著 CodeQL **default setup**（檢查來源
+  # dynamic/github-code-scanning/codeql，其 4 個 Analyze 全部 success）。
+  # default setup 開著時，advanced configuration 的 SARIF 上傳必被拒，
+  # 因此這支 workflow 在現狀下**永遠不可能綠**，且與程式碼無關 ——
+  # 掃描本身是綠的，紅的只是並存的這支。
+  #
+  # 恢復方式（擁有者決定）：
+  #   1. Settings → Code security → Code scanning，關掉 CodeQL default setup；
+  #   2. 把下面被註解的 push / pull_request / schedule 三個觸發條件改回啟用。
+  # 之後下方那份「排除逐字匯入的 Git C 原始碼、讓 c-cpp 聚焦 mrliou/ 自有 18 檔」
+  # 的客製才會真正生效。
+  #
+  # 本檔與下方所有客製說明一律保留（倉庫規章：檔案不要亂刪、history_policy
+  # append_only）。這裡只改觸發條件，不刪任何內容。
+  workflow_dispatch:
+  # push:
+  #   branches: [ "main" ]
+  # pull_request:
+  #   branches: [ "main" ]
+  # schedule:
+  #   - cron: '19 11 * * 1'
 
 jobs:
   analyze:
