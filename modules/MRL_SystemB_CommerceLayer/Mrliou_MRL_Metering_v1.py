@@ -555,6 +555,57 @@ def Mrliou_MRL_sum_usage(
     return totals
 
 
+def Mrliou_MRL_sum_usage_located(
+    records: Iterable[Mapping[str, Any]],
+) -> Tuple[Dict[Tuple[str, str, str], Decimal], List[Dict[str, Any]]]:
+    """逐組加總，一組失敗只讓那一組失敗，其他組已經算出的數字保留。
+
+    回傳 (totals, failures)。failures 每一筆都能指回那一組（located 形如
+    `usage:sandbox/particle_sdk/sdk_call`），totals 只收精確算出來的組。
+
+    為什麼另記一支而不改 Mrliou_MRL_sum_usage：那支的合約是「一組算不出精確
+    值就整個丟例外」，呼叫端據此判斷「這批用量不可採用」，不覆蓋它（LAW-2）。
+    但報告需要的是另一件事——**失敗被定位、其他已觀測到的事實保留**。
+    原本報告在 sum_usage 丟例外時把 totals 整個清空，於是加總成功的組別也
+    一起消失；那與 Minor#12「報告不得被失敗帶走」是同一個形狀。
+    （CodeRabbit 在 PR #102 的追問抓到的。）
+    """
+    grouped: Dict[Tuple[str, str, str], List[Decimal]] = {}
+    for record in records:
+        if Mrliou_MRL_usage_problem(record) is not None:
+            continue
+        key = (
+            Mrliou_MRL_record_environment(record),
+            str(record["axis"]),
+            str(record["unit"]),
+        )
+        grouped.setdefault(key, []).append(
+            Mrliou_MRL_to_decimal(record.get("qty"), "qty")
+        )
+
+    totals: Dict[Tuple[str, str, str], Decimal] = {}
+    failures: List[Dict[str, Any]] = []
+    for key, quantities in grouped.items():
+        environment, axis, unit = key
+        try:
+            running = Decimal(0)
+            for quantity in quantities:
+                running = Mrliou_MRL_exact_add(
+                    running, quantity, f"usage total for {key}"
+                )
+        except MrliouMRLCommerceError as exc:
+            failures.append(
+                {
+                    "located": f"usage:{environment}/{axis}/{unit}",
+                    "reason": type(exc).__name__,
+                    "detail": str(exc),
+                }
+            )
+            continue
+        totals[key] = running
+    return totals, failures
+
+
 def Mrliou_MRL_known_units() -> List[Tuple[str, str]]:
     """所有 (軸別, 單位) 組合，依 COMMERCE_AXES 的固定順序。"""
     return [(axis, unit) for axis in COMMERCE_AXES for unit in AXIS_UNITS[axis]]

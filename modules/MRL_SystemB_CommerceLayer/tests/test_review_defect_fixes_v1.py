@@ -47,6 +47,7 @@ from modules.MRL_SystemB_CommerceLayer import (  # noqa: E402
     Mrliou_MRL_price,
     Mrliou_MRL_rate,
     Mrliou_MRL_sum_usage,
+    Mrliou_MRL_sum_usage_located,
 )
 from modules.MRL_SystemB_CommerceLayer.Mrliou_MRL_Metering_v1 import (  # noqa: E402
     MONEY_EXACT_PREC,
@@ -387,8 +388,14 @@ class Minor5MoneyArithmeticMustBeExact(unittest.TestCase):
                 self.assertTrue(report["usage_total_failed"])
                 self.assertEqual(report["status"], "FAIL")
                 summed = [item for item in report["failures"]
-                          if item["located"] == "usage:sum"]
+                          if item["located"].startswith("usage:")
+                          and "cannot be computed exactly" in item["detail"]]
                 self.assertEqual(len(summed), 1, report["failures"])
+                # 失敗要指得回那一組，不是一句含混的「usage:sum」。
+                self.assertEqual(
+                    summed[0]["located"],
+                    f"usage:{ENV_SANDBOX}/{AXIS_PARTICLE}/sdk_call",
+                )
                 # 已收集的 artifact 觀測沒有被帶走。
                 self.assertEqual(report["grants"]["ungranted_pending"], 1)
                 # 絕不出現「合計 0」——那是把算不出來的用量說成零。
@@ -453,6 +460,67 @@ class Minor5MoneyArithmeticMustBeExact(unittest.TestCase):
         legacy["usage"] = [{k: v for k, v in report["usage"][0].items()
                             if k != "amount_state"}]
         self.assertIn("未填費率", Mrliou_MRL_format_commerce_report(legacy))
+
+    def test_one_failing_group_does_not_erase_the_others(self):
+        """CodeRabbit 在 PR #102 的追問：我原本的修法把 usage_totals 整個
+        清空，於是加總成功的組別也一起消失——又是「已觀測事實被失敗帶走」。
+        """
+        records = [
+            # 這一組加總放不下（1e200 + 1 需要 201 位）
+            {"axis": AXIS_PARTICLE, "unit": "sdk_call", "qty": 1e200,
+             "environment": ENV_SANDBOX},
+            {"axis": AXIS_PARTICLE, "unit": "sdk_call", "qty": 1,
+             "environment": ENV_SANDBOX},
+            # 這兩組完全算得出來，不該被帶走
+            {"axis": AXIS_PARTICLE, "unit": "particle_conversion", "qty": 7,
+             "environment": ENV_SANDBOX},
+            {"axis": AXIS_PARTICLE, "unit": "particle_conversion", "qty": 5,
+             "environment": ENV_SANDBOX},
+            {"axis": AXIS_CORPUS, "unit": "seat_year", "qty": 2,
+             "environment": ENV_SANDBOX},
+        ]
+        totals, failures = Mrliou_MRL_sum_usage_located(records)
+        self.assertEqual(len(failures), 1, failures)
+        self.assertEqual(failures[0]["located"],
+                         f"usage:{ENV_SANDBOX}/{AXIS_PARTICLE}/sdk_call")
+        self.assertEqual(
+            totals[(ENV_SANDBOX, AXIS_PARTICLE, "particle_conversion")],
+            Decimal(12),
+        )
+        self.assertEqual(totals[(ENV_SANDBOX, AXIS_CORPUS, "seat_year")],
+                         Decimal(2))
+        self.assertNotIn((ENV_SANDBOX, AXIS_PARTICLE, "sdk_call"), totals)
+
+        report = Mrliou_MRL_build_commerce_report(
+            artifacts=[], environment=ENV_SANDBOX, usage_records=records,
+            rate_card=_priced_card(rate="0.5", axis=AXIS_PARTICLE,
+                                   unit="particle_conversion"),
+        )
+        shown = {(e["axis"], e["unit"]): e for e in report["usage"]}
+        # 算得出來的兩組還在，而且 particle_conversion 還算出了金額。
+        self.assertIn((AXIS_PARTICLE, "particle_conversion"), shown)
+        self.assertIn((AXIS_CORPUS, "seat_year"), shown)
+        self.assertEqual(shown[(AXIS_PARTICLE, "particle_conversion")]["qty"],
+                         "12")
+        self.assertEqual(shown[(AXIS_PARTICLE, "particle_conversion")]["amount"],
+                         "6.0")
+        # 失敗那一組不出現在 usage，但以可定位的 failure 存在。
+        self.assertNotIn((AXIS_PARTICLE, "sdk_call"), shown)
+        self.assertTrue(report["usage_total_failed"])
+        # 整體金額仍然不可得——不得因為「大部分算出來了」就給一個總數。
+        self.assertIsNone(report["amount_total"])
+        self.assertFalse(report["priced"])
+        self.assertEqual(report["status"], "FAIL")
+
+    def test_sum_usage_located_matches_sum_usage_when_everything_is_exact(self):
+        """全部算得出來時，兩支加總必須給出完全一樣的 totals（合約不變）。"""
+        records = _one_usage(qty=3) + [
+            {"axis": AXIS_CORPUS, "unit": "seat_year", "qty": 2,
+             "environment": ENV_SANDBOX},
+        ]
+        totals, failures = Mrliou_MRL_sum_usage_located(records)
+        self.assertEqual(failures, [])
+        self.assertEqual(totals, Mrliou_MRL_sum_usage(records))
 
     def test_axis_units_cover_every_axis(self):
         """Minor#13 的同形保險：這個檔案裡的軸別常數不是空的。"""

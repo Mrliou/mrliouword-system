@@ -85,6 +85,8 @@ $ git log -1 --format='%s' origin/main
 
 | 8 | 逐列輸出只看 `amount is None` 就印「未填費率」——費率明明填了、只是算不出精確值，又是一句不實陳述，同樣由本 PR 新寫的精確運算路徑產生 | CodeRabbit 在 PR #102 上（Minor） | `entry["amount_state"]` 四態（`priced` / `rate_missing` / `uncomputable` / `no_usable_rate_card`），格式化逐態分開講；`test_a_filled_rate_is_never_reported_as_未填費率` 等四條 |
 
+| 9 | 修第 7 則時把 `usage_totals` 整個清空，於是**加總成功的組別也一起消失**——第三次把「已觀測事實被失敗帶走」搬到新位置 | CodeRabbit 在 PR #102 的追問（它明說未跑測試、不標為已處理） | 新增 `Mrliou_MRL_sum_usage_located` 逐組隔離（既有 `Mrliou_MRL_sum_usage` 合約不動，LAW-2）；`test_one_failing_group_does_not_erase_the_others` 與 `test_sum_usage_located_matches_sum_usage_when_everything_is_exact` |
+
 第 7 則最值得記：**我在修一個缺陷的同時，把同一個缺陷的形狀搬到了別的地方。**
 Minor#12 的內容就是「報告不得被來源的失敗帶走」，而我為了 Minor#5 新增的例外
 正好製造了一條新的「報告被失敗帶走」路徑。自己剛寫完的規則，自己在同一個
@@ -94,10 +96,16 @@ commit 裡違反——形狀與 2026-09-22「第四次發生在正在寫這條�
 第 6、7、8 則也說明一件事：第六節 6.6 寫的「不證明六條之外沒有同類缺陷」是
 對的，而且反例不只來自既有程式，也來自**我這次新寫的程式**——三條都是。
 
-第 8 則另外暴露一個模式：這整個 PR 要修的就是「報告不得對沒發生的事下斷言」，
-而我自己新增的三條路徑（`source_exhausted`、`sum_usage` 的例外、逐列的
-「未填費率」）各自製造了一句新的不實陳述。**我能說出那條規則，卻在實作時
-一再違反它。** 擋著它的是兩個審查機器人與現在這些測試，不是我的自覺。
+第 8、9 則與第 6、7 則合起來暴露一個模式：這整個 PR 要修的就是「報告不得對
+沒發生的事下斷言、不得被失敗帶走」，而我自己新增的四條路徑
+（`source_exhausted`、`sum_usage` 的例外、逐列的「未填費率」、清空
+`usage_totals`）各自製造了一句新的不實陳述或一次新的事實丟失。
+**我能說出那條規則，卻在實作時一再違反它；第 9 則甚至是在修第 7 則的那一刻
+犯的。** 擋著它的是兩個審查機器人與現在這些測試，不是我的自覺。
+
+這四則都不是「沒想到」，是**同一個判斷偏差反覆出現**：我把「讓錯誤被看見」
+實作成「讓錯誤中止流程」，而規章要的是「讓錯誤被定位、其餘保留」。兩者在
+程式上只差一個 try 的位置，在報告的誠實性上差很多。
 
 第 3、4 則與 `2026-09-22` 紀錄的觀測重點第 1 條**同形**：
 **在指令執行前就寫下結果**。我是從「這個數字應該會超過 28 位」直接寫出斷言，
@@ -176,6 +184,7 @@ $ python3 -m pytest modules/MRL_SystemB_CommerceLayer/tests modules/MRL_SystemA_
 六條修完（e60a913）：  120 passed, 78 subtests passed
 修 Codex 兩條之後：    123 passed, 80 subtests passed
 修 CodeRabbit 之後：   127 passed, 82 subtests passed
+修 CodeRabbit 追問後： 129 passed, 82 subtests passed
 ```
 
 ### 6.3b Codex 在 PR #102 抓到的兩條（我自己製造的）修正後實測
@@ -259,6 +268,7 @@ tests/test_commerce_layer.py     before=84 after=85
 | 新 PR | 已開：#102 | `gh api pulls/102` 實測 `state=open changed_files=9 additions=1057 deletions=24 mergeable=true`；首個 commit `e60a913` |
 | Codex F1 `source_exhausted` 謊報 | 已修、已驗 | 抽樣達上限時留 `False`；來源比上限短時才為 `True` |
 | Codex F2 `sum_usage` 例外讓報告消失 | 已修、已驗 | 報告包住 `sum_usage`，新增 `usage_total_failed` 與對應金額行 |
+| CodeRabbit 追問「一組失敗清空全部」 | 已修、已驗 | 新增 `Mrliou_MRL_sum_usage_located`；實測 `usage 列數 = 0 → 2`，失敗 located 從 `usage:sum` 變成 `usage:sandbox/particle_sdk/sdk_call` |
 | CodeRabbit「費率已填卻印未填費率」 | 已修、已驗 | 新增 `amount_state` 四態與逐態措辭；兩條既有的完整 dict 斷言補上新欄位，斷言仍是完整相等，沒有放寬 |
 | CodeRabbit 另兩條 | 與 Codex F1／F2 同一條 | CodeRabbit 自己把那兩則標記為 `✅ Addressed in commit 5ec07d6` |
 | **未處理：** 報告自身迭代 `artifacts` / `usage_records` 的同形缺口 | 未處理 | 已實測成立（delta 4）。不在擁有者定義的六條內，依完成即停止不自行延伸；已寫入 PR 本文等候裁示 |

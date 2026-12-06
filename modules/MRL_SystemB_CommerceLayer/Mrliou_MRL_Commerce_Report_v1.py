@@ -66,6 +66,7 @@ try:  # 套件內匯入
         Mrliou_MRL_rate_card_currency,
         Mrliou_MRL_record_environment,
         Mrliou_MRL_sum_usage,
+        Mrliou_MRL_sum_usage_located,
         Mrliou_MRL_usage_problem,
     )
 except ImportError:  # 相容 cd 進本目錄後直接 import
@@ -101,6 +102,7 @@ except ImportError:  # 相容 cd 進本目錄後直接 import
         Mrliou_MRL_rate_card_currency,
         Mrliou_MRL_record_environment,
         Mrliou_MRL_sum_usage,
+        Mrliou_MRL_sum_usage_located,
         Mrliou_MRL_usage_problem,
     )
 
@@ -240,24 +242,15 @@ def Mrliou_MRL_build_commerce_report(
     # 先 materialize 一次：usage_records 常常是 Mrliou_MRL_read_usage 的
     # 產生器，走第二遍會是空的，壞行就會被靜默漏掉。
     records = [r for r in (usage_records or []) if isinstance(r, Mapping)]
-    usage_total_failed = False
-    try:
-        usage_totals = Mrliou_MRL_sum_usage(records)
-    except MrliouMRLCommerceError as exc:
-        # 加總算不出精確值時，不得讓例外穿出報告——那會把已經收集到的
-        # artifact failures 一起帶走，正是 Minor#12 的形狀。
-        # 這一條是 Codex 在 PR #102 上抓到的：為了修 Minor#5 讓
-        # Mrliou_MRL_sum_usage 會丟 typed 例外，報告這一側卻沒有接。
-        usage_total_failed = True
-        usage_totals = {}
-        failures.append(
-            {
-                "located": "usage:sum",
-                "reason": type(exc).__name__,
-                "detail": str(exc),
-                "grant_state": None,
-            }
-        )
+    # 逐組隔離加總：一組算不出精確值只讓那一組失敗，其他組已經算出的數字
+    # 保留。走 Mrliou_MRL_sum_usage_located 而不是 Mrliou_MRL_sum_usage：
+    # 後者一組失敗就整個丟例外，報告接住例外之後只能把 totals 整個清空，
+    # 於是加總成功的組別也跟著消失——那與 Minor#12「報告不得被失敗帶走」
+    # 是同一個形狀。（Codex 抓到例外穿出報告，CodeRabbit 追問抓到清空。）
+    usage_totals, usage_sum_failures = Mrliou_MRL_sum_usage_located(records)
+    usage_total_failed = bool(usage_sum_failures)
+    for problem in usage_sum_failures:
+        failures.append({**problem, "grant_state": None})
 
     # 帳本裡軸別／單位／qty 不合法的列：逐筆列出，不靜默跳過。
     for problem in Mrliou_MRL_invalid_usage(records):
