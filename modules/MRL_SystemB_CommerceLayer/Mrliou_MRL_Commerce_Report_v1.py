@@ -240,7 +240,24 @@ def Mrliou_MRL_build_commerce_report(
     # 先 materialize 一次：usage_records 常常是 Mrliou_MRL_read_usage 的
     # 產生器，走第二遍會是空的，壞行就會被靜默漏掉。
     records = [r for r in (usage_records or []) if isinstance(r, Mapping)]
-    usage_totals = Mrliou_MRL_sum_usage(records)
+    usage_total_failed = False
+    try:
+        usage_totals = Mrliou_MRL_sum_usage(records)
+    except MrliouMRLCommerceError as exc:
+        # 加總算不出精確值時，不得讓例外穿出報告——那會把已經收集到的
+        # artifact failures 一起帶走，正是 Minor#12 的形狀。
+        # 這一條是 Codex 在 PR #102 上抓到的：為了修 Minor#5 讓
+        # Mrliou_MRL_sum_usage 會丟 typed 例外，報告這一側卻沒有接。
+        usage_total_failed = True
+        usage_totals = {}
+        failures.append(
+            {
+                "located": "usage:sum",
+                "reason": type(exc).__name__,
+                "detail": str(exc),
+                "grant_state": None,
+            }
+        )
 
     # 帳本裡軸別／單位／qty 不合法的列：逐筆列出，不靜默跳過。
     for problem in Mrliou_MRL_invalid_usage(records):
@@ -314,7 +331,11 @@ def Mrliou_MRL_build_commerce_report(
 
     usage: List[Dict[str, Any]] = []
     unpriced: List[Dict[str, Any]] = []
-    amount_sum: Optional[Decimal] = Decimal(0) if rate_card_usable else None
+    # 加總失敗時金額一律 None：usage_totals 是空的，若仍從 0 起算，有費率表
+    # 時會算出「合計 0」——那是把一筆算不出來的真實用量說成零。
+    amount_sum: Optional[Decimal] = (
+        Decimal(0) if rate_card_usable and not usage_total_failed else None
+    )
 
     for axis in COMMERCE_AXES:
         for (record_env, rec_axis, unit), qty in sorted(usage_totals.items()):
@@ -435,6 +456,9 @@ def Mrliou_MRL_build_commerce_report(
         # 「費率表不可採用：簽名或幣別未過」——對一件沒發生的事下斷言。
         "rate_card_present": rate_card is not None,
         "rate_card_rejected": rate_card is not None and not rate_card_usable,
+        # 用量加總本身失敗（精確度放不下）。此時 usage 是空的，但那不表示
+        # 沒有用量——所以不能讓報告讀起來像「只計量不計價」。
+        "usage_total_failed": usage_total_failed,
         # 階段門：對外授權在 Phase 1 下不成立
         "network_phase": network_phase,
         "phase_known": phase_known,
@@ -498,6 +522,9 @@ def Mrliou_MRL_format_commerce_report(report: Mapping[str, Any]) -> str:
 
     if report.get("priced"):
         money = f"合計 {report.get('amount_total')} {report.get('currency')}"
+    elif report.get("usage_total_failed"):
+        # 連計量都沒算出來，就不能說「只計量不計價」。
+        money = "無法計價（用量加總無法精確計算；見 failures）"
     elif report.get("unpriced"):
         unpriced_units = {
             (entry.get("axis"), entry.get("unit"))

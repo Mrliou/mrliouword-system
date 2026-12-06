@@ -80,6 +80,17 @@ $ git log -1 --format='%s' origin/main
 | 3 | 自己寫的三條測試把 `qty` 填成十進位字串，而帳本契約要求 `qty` 是 JSON 數字 | 我跑 pytest 時才看到（`qty must be a number, got '1.000…'`） | 測試資料改用整數 qty，把寬位數放在費率（可為字串）那一側；並在測試裡寫明「那是另一條規則，不在這裡動」 |
 | 4 | 防空測的斷言寫反：寫成 `assertNotEqual(1e30+1, 1e30+2)`，而要證明的恰好是「預設 context 下兩者相等」 | 我跑 pytest 時才看到 | 改成先 `assertEqual`（證明失真）再 `assertNotEqual`（精確運算下不同），兩條一起 |
 | 5 | 跑 `connection_audit.py` 時改到了 `registry/connection_audit.json`，差點混進 PR | 我自己 `git status --porcelain` 時看到 | 提交前一律先看 `git status --porcelain`，再 `git diff --cached --numstat` 取數字 |
+| 6 | 修 Minor#12 時寫 `source_exhausted = True`，而抽樣時 `iterator` 是 `islice`，它用完不等於原來源走完——那個欄位在說謊 | Codex 在 PR #102 上（P2） | `test_sampling_limit_is_not_reported_as_source_exhaustion`，並附「原來源確實還有下一筆」的斷言 |
+| 7 | **修 Minor#5 的過程中重新製造了 Minor#12 的形狀**：讓 `Mrliou_MRL_sum_usage` 會丟 typed 例外，卻沒有在報告那一側接——加總放不下時整份報告連已收集的 artifact failures 一起消失 | Codex 在 PR #102 上（P2） | 報告包住 `sum_usage`，記成 `located="usage:sum"` 的 failure，並新增 `usage_total_failed` 欄位與對應金額行；`test_usage_sum_precision_failure_does_not_discard_the_report` 兩個分支都驗 |
+
+第 7 則最值得記：**我在修一個缺陷的同時，把同一個缺陷的形狀搬到了別的地方。**
+Minor#12 的內容就是「報告不得被來源的失敗帶走」，而我為了 Minor#5 新增的例外
+正好製造了一條新的「報告被失敗帶走」路徑。自己剛寫完的規則，自己在同一個
+commit 裡違反——形狀與 2026-09-22「第四次發生在正在寫這條規則的那次提交裡」
+完全一樣。擋著它的不是自覺，是 Codex 的審查與現在這兩條測試。
+
+第 6、7 則也說明一件事：第六節 6.6 寫的「不證明六條之外沒有同類缺陷」是對的，
+而且反例不只來自既有程式，也來自**我這次新寫的程式**。
 
 第 3、4 則與 `2026-09-22` 紀錄的觀測重點第 1 條**同形**：
 **在指令執行前就寫下結果**。我是從「這個數字應該會超過 28 位」直接寫出斷言，
@@ -154,9 +165,26 @@ BEFORE 的 `caught` 裡**沒有**那兩條目標測試——它們在 `rates={}`
 
 ```
 $ python3 -m pytest modules/MRL_SystemB_CommerceLayer/tests modules/MRL_SystemA_ParticleLayer/tests -q
-修改前：89 passed, 25 subtests passed
-修改後：120 passed, 78 subtests passed
+修改前（012ba21）：     89 passed, 25 subtests passed
+六條修完（e60a913）：  120 passed, 78 subtests passed
+修 Codex 兩條之後：    123 passed, 80 subtests passed
 ```
+
+### 6.3b Codex 在 PR #102 抓到的兩條（我自己製造的）修正後實測
+
+```
+F1 sample_n=1 of 3 -> source_exhausted = False  total_rows_known = False
+F1 原來源還有下一筆 -> {'id': 'b', 'origin': 'MrLiouWord'}
+
+F2 -> status = FAIL  usage_total_failed = True  amount_total = None
+      grants.ungranted_pending = 1
+F2 金額行 -> ['金額      : 無法計價（用量加總無法精確計算；見 failures）']
+```
+
+F2 的 `grants.ungranted_pending = 1` 是重點：加總失敗了，但**已收集的
+artifact 觀測沒有被帶走**，這正是 Minor#12 要守的那件事。
+`amount_total = None` 也是刻意的——若仍從 `Decimal(0)` 起算，有費率表時會
+算出「合計 0」，那是把一筆算不出來的真實用量說成零。
 
 ### 6.4 倉庫閘門（exit code 逐條實測）
 
@@ -220,7 +248,9 @@ tests/test_commerce_layer.py     before=84 after=85
 | Minor#5 金額精確性 | 已修、已驗 | 新增 `Mrliou_MRL_exact_mul` / `exact_add`，專用 Context（prec=200、trap Inexact） |
 | Minor#12 來源死掉 | 已修、已驗 | 手動 `next()` + `SOURCE_FAILURE_REASON`、`source_failed`、`source_exhausted` |
 | Minor#13 空跑測試 | 已修、已驗 | 新增覆蓋測試 + 兩條目標測試加上筆數斷言 |
-| 新 PR | 本紀錄提交時尚未開 | 提交後推分支並開 PR；PR 編號與 head SHA 以實際輸出為準，本文件不預填 |
+| 新 PR | 已開：#102 | `gh api pulls/102` 實測 `state=open changed_files=9 additions=1057 deletions=24 mergeable=true`；首個 commit `e60a913` |
+| Codex F1 `source_exhausted` 謊報 | 已修、已驗 | 抽樣達上限時留 `False`；來源比上限短時才為 `True` |
+| Codex F2 `sum_usage` 例外讓報告消失 | 已修、已驗 | 報告包住 `sum_usage`，新增 `usage_total_failed` 與對應金額行 |
 | **未處理：** 報告自身迭代 `artifacts` / `usage_records` 的同形缺口 | 未處理 | 已實測成立（delta 4）。不在擁有者定義的六條內，依完成即停止不自行延伸；已寫入 PR 本文等候裁示 |
 | **未處理：** `priced` 語意加嚴的下游影響 | 未處理 | 我加了 `amount_total is not None` 這一項。本機 120 條測試全過，但倉庫外的呼叫端我驗不了 |
 | **未處理：** `MONEY_EXACT_PREC` 的實務級距 | 未處理 | 等權利人填入真實費率（delta 3） |

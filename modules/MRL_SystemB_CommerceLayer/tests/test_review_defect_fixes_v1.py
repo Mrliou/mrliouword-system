@@ -363,6 +363,41 @@ class Minor5MoneyArithmeticMustBeExact(unittest.TestCase):
         self.assertFalse(report["priced"])
         self.assertTrue(report["failures"])
 
+    def test_usage_sum_precision_failure_does_not_discard_the_report(self):
+        """Codex 在 PR #102 抓到的：為了修 Minor#5 讓 sum_usage 會丟例外，
+        但報告呼叫它時沒有接——那會把已收集的 artifact failures 一起帶走，
+        正是 Minor#12 的形狀，由這次修正重新製造出來的。
+        """
+        records = [
+            {"axis": AXIS_PARTICLE, "unit": "sdk_call", "qty": 1e200,
+             "environment": ENV_SANDBOX},
+            {"axis": AXIS_PARTICLE, "unit": "sdk_call", "qty": 1,
+             "environment": ENV_SANDBOX},
+        ]
+        # 先證明加總本身真的放不下（這條不是空測）。
+        with self.assertRaises(MrliouMRLMeterError):
+            Mrliou_MRL_sum_usage(records)
+
+        for card, why in ((None, "沒有費率表"), (_priced_card(), "有費率表")):
+            with self.subTest(why=why):
+                report = Mrliou_MRL_build_commerce_report(
+                    artifacts=[{"id": "unsigned-1"}], environment=ENV_SANDBOX,
+                    usage_records=records, rate_card=card,
+                )
+                self.assertTrue(report["usage_total_failed"])
+                self.assertEqual(report["status"], "FAIL")
+                summed = [item for item in report["failures"]
+                          if item["located"] == "usage:sum"]
+                self.assertEqual(len(summed), 1, report["failures"])
+                # 已收集的 artifact 觀測沒有被帶走。
+                self.assertEqual(report["grants"]["ungranted_pending"], 1)
+                # 絕不出現「合計 0」——那是把算不出來的用量說成零。
+                self.assertIsNone(report["amount_total"])
+                self.assertFalse(report["priced"])
+                text = Mrliou_MRL_format_commerce_report(report)
+                self.assertIn("用量加總無法精確計算", text)
+                self.assertNotIn("只計量不計價", text)
+
     def test_axis_units_cover_every_axis(self):
         """Minor#13 的同形保險：這個檔案裡的軸別常數不是空的。"""
         self.assertEqual(len(COMMERCE_AXES), 4)

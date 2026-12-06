@@ -113,6 +113,33 @@ class Law2ReportSurvivesSourceFailure(unittest.TestCase):
             build_report(MemoryAdapter(), _rows_then_die(1), "sandbox",
                          catch_errors=False)
 
+    def test_sampling_limit_is_not_reported_as_source_exhaustion(self):
+        """Codex 在 PR #102 抓到的：islice 用完不等於原來源走完。
+
+        抽一筆、來源還有兩筆時，`islice` 一樣會 StopIteration；若據此寫
+        `source_exhausted=True`，那個欄位就在說謊——原來源下一次 next()
+        照樣吐得出東西。確認來源真的空了只能多取一筆，而那會破壞有界消耗，
+        所以此時留 False，不猜。
+        """
+        source = iter([{"id": "a", "origin": "MrLiouWord"},
+                       {"id": "b", "origin": "MrLiouWord"},
+                       {"id": "c", "origin": "MrLiouWord"}])
+        report = build_report(MemoryAdapter(), source, "sandbox", sample_n=1)
+        self.assertEqual(report["checked"], 1)
+        self.assertFalse(report["source_exhausted"])
+        self.assertFalse(report["total_rows_known"])
+        # 證明這條不是空測：原來源確實還有下一筆。
+        self.assertEqual(next(source), {"id": "b", "origin": "MrLiouWord"})
+
+    def test_source_shorter_than_the_sample_limit_is_exhaustion(self):
+        """來源比抽樣上限短時，islice 的 StopIteration 真的代表來源走完。"""
+        source = iter([{"id": "a", "origin": "MrLiouWord"}])
+        report = build_report(MemoryAdapter(), source, "sandbox", sample_n=5)
+        self.assertEqual(report["checked"], 1)
+        self.assertTrue(report["source_exhausted"])
+        self.assertTrue(report["total_rows_known"])
+        self.assertEqual(report["total_rows"], 1)
+
     def test_bounded_sampling_is_unaffected_by_the_guard(self):
         """抽樣有界消耗：只取 sample_n 筆，來源沒被走到壞掉那一步。"""
         report = build_report(MemoryAdapter(), _rows_then_die(5), "sandbox",

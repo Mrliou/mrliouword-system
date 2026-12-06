@@ -123,7 +123,15 @@ def Mrliou_MRL_build_law2_report(
         try:
             row = next(iterator)
         except StopIteration:
-            source_exhausted = True
+            # bounded 時 iterator 是 islice，它用完**不等於**原來源走完：
+            # 抽一筆、來源還有三筆時，islice 一樣會 StopIteration，而原來源
+            # 下一次 next() 照樣吐得出東西。要確認來源真的空了只能多取一筆，
+            # 那就破壞了有界消耗。所以只有兩種情況算真的走完：沒有設上限，
+            # 或是驗到的筆數還沒到上限（來源先用完了）。其餘留 False，
+            # 不猜。
+            source_exhausted = (
+                not bounded or checked < max(0, sample_n or 0)
+            )
             break
         except Exception as exc:
             if not catch_errors:
@@ -230,8 +238,10 @@ def Mrliou_MRL_build_law2_report(
         "sampled": sampled,
         "coverage": coverage,
         "global_claim": total_rows_known and not sampled and not failures,
-        # 來源是否真的走完。source_failed 為 True 時「總數未知」的原因是來源
-        # 中途失敗，不是為了有界消耗提前停止——兩者不得混為一句話。
+        # 來源是否真的走完。只有「確定走完」才為 True：抽樣到達上限時留
+        # False，因為那時來源還有沒有下一筆無從得知（確認就得多取一筆）。
+        # source_failed 為 True 時「總數未知」的原因是來源中途失敗，不是為了
+        # 有界消耗提前停止——兩者不得混為一句話。
         "source_exhausted": source_exhausted,
         "source_failed": source_failed,
         # 結果：由實際狀況決定，失敗全部列出不截斷
