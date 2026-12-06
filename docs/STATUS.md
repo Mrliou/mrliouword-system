@@ -184,3 +184,15 @@ https://github.com/dofaromg/mrliouword-system/pull/86#issuecomment-5845996222
 - particle-auth-gateway: NOT_OBSERVED_BY_THIS_WORKFLOW.
 - Live traffic, HTTP response and DL580 health: NOT_OBSERVED_BY_THIS_WORKFLOW.
 - This result records this run only; failure/skipped/unknown does not mean an existing deployment or DL580 stopped running.
+
+
+## Workflow observation 2026-12-06T16:43:17.537168+00:00
+
+- canonical_authority: Mr.liou; origin_signature: MrLiouWord
+- Source commit: `86fa9d66ecc83d3b361fec3d72fec924e5215fea`
+- Run: https://github.com/dofaromg/mrliouword-system/actions/runs/47674699427
+- MRL_System_Core deployment job: `DEPLOY_JOB_SUCCESS`
+- Scope: cloudflare/mrliouword-private only.
+- particle-auth-gateway: NOT_OBSERVED_BY_THIS_WORKFLOW.
+- Live traffic, HTTP response and DL580 health: NOT_OBSERVED_BY_THIS_WORKFLOW.
+- This result records this run only; failure/skipped/unknown does not mean an existing deployment or DL580 stopped running.
