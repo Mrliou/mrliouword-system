@@ -61,6 +61,8 @@ try:  # 套件內匯入
         USAGE_ENVIRONMENT_UNSPECIFIED,
         Mrliou_MRL_invalid_usage,
         Mrliou_MRL_rate,
+        Mrliou_MRL_exact_add,
+        Mrliou_MRL_exact_mul,
         Mrliou_MRL_rate_card_currency,
         Mrliou_MRL_record_environment,
         Mrliou_MRL_sum_usage,
@@ -94,6 +96,8 @@ except ImportError:  # 相容 cd 進本目錄後直接 import
         USAGE_ENVIRONMENT_UNSPECIFIED,
         Mrliou_MRL_invalid_usage,
         Mrliou_MRL_rate,
+        Mrliou_MRL_exact_add,
+        Mrliou_MRL_exact_mul,
         Mrliou_MRL_rate_card_currency,
         Mrliou_MRL_record_environment,
         Mrliou_MRL_sum_usage,
@@ -343,11 +347,41 @@ def Mrliou_MRL_build_commerce_report(
                     amount_sum = None
                 else:
                     entry["rate"] = str(rate)
-                    amount = rate * qty
-                    entry["amount"] = str(amount)
-                    entry["currency"] = currency
-                    if amount_sum is not None:
-                        amount_sum += amount
+                    try:
+                        # 精確運算：`rate * qty` 走呼叫端的 Decimal context，
+                        # 預設 prec=28 會把超過 28 位有效位數的金額靜默修掉。
+                        amount = Mrliou_MRL_exact_mul(
+                            rate, qty, f"amount for {axis}/{unit}"
+                        )
+                        running = (
+                            None
+                            if amount_sum is None
+                            else Mrliou_MRL_exact_add(
+                                amount_sum, amount, "amount_total"
+                            )
+                        )
+                    except MrliouMRLCommerceError as exc:
+                        # 算不出精確值就不輸出金額：列成一筆可定位的失敗，
+                        # 絕不印一個看起來確定、實際上被四捨五入過的數字。
+                        # 這一筆不進 unpriced——單價是填了的，講成「未填費率」
+                        # 會是另一個不實陳述。
+                        entry["amount"] = None
+                        entry["unpriced_reason"] = str(exc)
+                        failures.append(
+                            {
+                                "located": (
+                                    f"usage:{record_env}/{axis}/{unit}"
+                                ),
+                                "reason": type(exc).__name__,
+                                "detail": str(exc),
+                                "grant_state": None,
+                            }
+                        )
+                        amount_sum = None
+                    else:
+                        entry["amount"] = str(amount)
+                        entry["currency"] = currency
+                        amount_sum = running
             usage.append(entry)
 
     amount_total: Optional[str] = (
@@ -388,7 +422,19 @@ def Mrliou_MRL_build_commerce_report(
         "unpriced": unpriced,
         "amount_total": amount_total,
         "currency": currency,
-        "priced": rate_card_usable and bool(currency) and not unpriced,
+        "priced": (
+            rate_card_usable
+            and bool(currency)
+            and not unpriced
+            # 金額真的算出來了才算計價成立。少了這一項，當單價填了卻算不出
+            # 精確值時 priced 會是 True 而 amount_total 是 None。
+            and amount_total is not None
+        ),
+        # 「沒給費率表」與「費率表被拒」是兩件事，報告要分得開：少了這兩欄，
+        # 格式化只能從 amount_total is None 猜，於是完全沒給費率表時會印出
+        # 「費率表不可採用：簽名或幣別未過」——對一件沒發生的事下斷言。
+        "rate_card_present": rate_card is not None,
+        "rate_card_rejected": rate_card is not None and not rate_card_usable,
         # 階段門：對外授權在 Phase 1 下不成立
         "network_phase": network_phase,
         "phase_known": phase_known,
@@ -439,6 +485,17 @@ def Mrliou_MRL_format_commerce_report(report: Mapping[str, Any]) -> str:
         if mismatch:
             usage_env_text += f"（與宣告不符：{', '.join(mismatch)}）"
 
+    rejected = report.get("rate_card_rejected")
+    present = report.get("rate_card_present")
+    if rejected is None:
+        # 舊版報告沒有這兩欄，只能退回舊判準。舊判準會把「根本沒給費率表」
+        # 誤判成「費率表被拒」——那正是 Minor#3；新版報告一律有這兩欄，
+        # 不會走到這一行。
+        rejected = report.get("amount_total") is None and bool(
+            report.get("usage")
+        )
+        present = rejected
+
     if report.get("priced"):
         money = f"合計 {report.get('amount_total')} {report.get('currency')}"
     elif report.get("unpriced"):
@@ -447,8 +504,12 @@ def Mrliou_MRL_format_commerce_report(report: Mapping[str, Any]) -> str:
             for entry in report["unpriced"]
         }
         money = f"無法計價（{len(unpriced_units)} 個單位未填費率）"
-    elif report.get("amount_total") is None and report.get("usage"):
+    elif rejected:
         money = "無法計價（費率表不可採用：簽名或幣別未過）"
+    elif present:
+        # 費率表可採用、單價也填了，但金額算不出精確值。原因在 failures 裡，
+        # 不能含混成「未提供費率表」。
+        money = "無法計價（費率表可採用，但金額無法精確計算；見 failures）"
     else:
         money = "未提供費率表，只計量不計價"
 

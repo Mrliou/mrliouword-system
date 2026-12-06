@@ -35,6 +35,7 @@ from modules.MRL_SystemB_CommerceLayer import (  # noqa: E402
     Mrliou_MRL_sum_usage,
     Mrliou_MRL_usage_problem,
     AXIS_PARTICLE,
+    AXIS_UNITS,
     AXIS_VERIFICATION,
     COMMERCE_AXES,
     ENV_SANDBOX,
@@ -409,18 +410,41 @@ class UnpricedNeverZero(unittest.TestCase):
     def setUp(self):
         self.card = Mrliou_MRL_load_rate_card()
 
+    #: 費率表應該覆蓋的單價筆數（所有軸別的所有單位）。
+    EXPECTED_RATE_ENTRIES = sum(len(units) for units in AXIS_UNITS.values())
+
+    def test_shipped_rate_card_covers_every_declared_axis_and_unit(self):
+        """覆蓋先驗一次，下面兩條逐筆斷言才有內容可斷。
+
+        審查編號 Minor#13：原本那兩條直接 `for ... in self.card["rates"]`，
+        rates 若是 `{}`（或少了某個軸別）迴圈體一次都不會執行，測試照樣
+        PASS——一個驗不到東西的綠燈，比紅燈更危險。
+        """
+        self.assertEqual(set(self.card["rates"]), set(COMMERCE_AXES))
+        for axis in COMMERCE_AXES:
+            self.assertEqual(
+                set(self.card["rates"][axis]), set(AXIS_UNITS[axis]), axis
+            )
+
     def test_shipped_rate_card_has_no_rates_filled(self):
         self.assertEqual(self.card["status"], "rates_pending_rights_holder")
+        checked = 0
         for axis, units in self.card["rates"].items():
             self.assertIn(axis, COMMERCE_AXES)
             for unit, value in units.items():
                 self.assertIsNone(value, f"{axis}/{unit}")
+                checked += 1
+        # 空的 rates 不得被讀成「所有單價都是 null」。
+        self.assertEqual(checked, self.EXPECTED_RATE_ENTRIES)
 
     def test_unset_rate_raises_instead_of_returning_zero(self):
+        checked = 0
         for axis, units in self.card["rates"].items():
             for unit in units:
                 with self.assertRaises(MrliouMRLUnpricedUnitError):
                     Mrliou_MRL_price(self.card, axis, unit, 1000)
+                checked += 1
+        self.assertEqual(checked, self.EXPECTED_RATE_ENTRIES)
 
     def test_non_numeric_rate_raises(self):
         for bad in ("3.00", True, [], {}):

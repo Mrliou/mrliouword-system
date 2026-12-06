@@ -42,7 +42,7 @@ import json
 import math
 import os
 from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, Inexact, InvalidOperation, Overflow
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple
 
@@ -162,6 +162,48 @@ def Mrliou_MRL_to_decimal(value: Any, what: str) -> Decimal:
     if not result.is_finite():
         raise MrliouMRLMeterError(f"{what} must be finite, got {value!r}")
     return result
+
+
+#: 金額運算用的有效位數。預設 Decimal context 只有 28 位，超過就**靜默**
+#: 四捨五入——而費率表的 rate_format_note 自己寫明「報告輸出的是精確值」。
+#: 乘法的精確結果最多需要兩個運算元有效位數之和，加法最多需要整數位與小數
+#: 位的聯集；真實的費率與用量遠在這個上限之內。拉開位數之後再把 Inexact
+#: 設成 trap：真的放不下時寧可丟例外，也不輸出一個看起來確定、實際上被修
+#: 過的金額。
+MONEY_EXACT_PREC = 200
+
+
+def _Mrliou_MRL_money_context() -> Context:
+    """金額運算專用 context。
+
+    刻意不用 localcontext()：那會繼承呼叫端當下的 context，呼叫端調過 prec
+    或 rounding，金額就跟著變——金額的精確性不該取決於呼叫現場的設定。
+    """
+    return Context(
+        prec=MONEY_EXACT_PREC,
+        traps=[Inexact, InvalidOperation, Overflow],
+    )
+
+
+def _Mrliou_MRL_exact(operation: Any, what: str) -> Decimal:
+    try:
+        return operation(_Mrliou_MRL_money_context())
+    except (Inexact, InvalidOperation, Overflow) as exc:
+        raise MrliouMRLMeterError(
+            f"{what} cannot be computed exactly within {MONEY_EXACT_PREC} "
+            f"significant digits ({type(exc).__name__}); "
+            "不輸出被四捨五入過的金額"
+        ) from exc
+
+
+def Mrliou_MRL_exact_mul(left: Decimal, right: Decimal, what: str) -> Decimal:
+    """精確相乘。放不下就丟 MrliouMRLMeterError，不回一個修過的數字。"""
+    return _Mrliou_MRL_exact(lambda ctx: ctx.multiply(left, right), what)
+
+
+def Mrliou_MRL_exact_add(left: Decimal, right: Decimal, what: str) -> Decimal:
+    """精確相加。放不下就丟 MrliouMRLMeterError，不回一個修過的數字。"""
+    return _Mrliou_MRL_exact(lambda ctx: ctx.add(left, right), what)
 
 
 def Mrliou_MRL_validate_unit(axis: str, unit: str) -> None:
@@ -323,7 +365,13 @@ def Mrliou_MRL_load_rate_card(path: Any = None) -> Dict[str, Any]:
     那是讓第三方替本權威定價。
     """
     card_path = Path(path) if path else Path(__file__).with_name(DEFAULT_RATE_CARD)
-    card = json.loads(card_path.read_text(encoding="utf-8"))
+    card = json.loads(
+        card_path.read_text(encoding="utf-8"),
+        # 單價寫成 JSON 數字時，預設會先變成二進位 float，精度在進 Decimal
+        # 之前就掉了（0.12345678901234567890123 → 0.12345678901234568）。
+        # 費率是合約數字，不能在讀檔這一步被浮點改寫。
+        parse_float=Decimal,
+    )
     try:
         Mrliou_MRL_assert_rate_card_authority(card)
     except MrliouMRLRateCardAuthorityError as exc:
@@ -388,9 +436,14 @@ def Mrliou_MRL_rate(
 def Mrliou_MRL_price(
     rate_card: Mapping[str, Any], axis: str, unit: str, qty: Any
 ) -> Decimal:
-    """單價 × 數量，全程 Decimal。單價未填就丟例外，不以 0 計價。"""
+    """單價 × 數量，全程 Decimal 且精確。單價未填就丟例外，不以 0 計價。
+
+    乘法走 Mrliou_MRL_exact_mul 而不是 `*`：`*` 用的是呼叫端當下的 Decimal
+    context，預設 prec=28，超過 28 位有效位數的結果會被靜默四捨五入。
+    """
     rate = Mrliou_MRL_rate(rate_card, axis, unit)
-    return rate * Mrliou_MRL_to_decimal(qty, "qty")
+    quantity = Mrliou_MRL_to_decimal(qty, "qty")
+    return Mrliou_MRL_exact_mul(rate, quantity, f"amount for {axis}/{unit}")
 
 
 def Mrliou_MRL_usage_problem(record: Mapping[str, Any]) -> Optional[str]:
@@ -494,7 +547,11 @@ def Mrliou_MRL_sum_usage(
             str(record["unit"]),
         )
         quantity = Mrliou_MRL_to_decimal(record.get("qty"), "qty")
-        totals[key] = totals.get(key, Decimal(0)) + quantity
+        # 加總也走精確運算：`+` 用呼叫端的 context，預設 prec=28 會把跨越
+        # 28 位有效位數的累加靜默修掉，帳面因此對不起來而不會有人知道。
+        totals[key] = Mrliou_MRL_exact_add(
+            totals.get(key, Decimal(0)), quantity, f"usage total for {key}"
+        )
     return totals
 
 
