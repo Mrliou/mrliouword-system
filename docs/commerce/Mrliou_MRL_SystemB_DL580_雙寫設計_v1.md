@@ -194,6 +194,16 @@ python3 -m pytest tools/dl580/tests/ -v \
 
 ## 七、仍要擁有者裁定的（兩項，都有可用預設值）
 
+> ## ✅ 兩項都已裁定（2026-12-08）
+>
+> 1. **`strict` 預設 `False`** —— 與我下面的預設一致，程式不用改。
+> 2. **`source_ledger_id`：擁有者答「都做」** —— 所以**三種寫法都做成可選**，
+>    不是只挑一種。見第十節。
+>
+> **下面兩項的原本敘述保留不刪**（append_only）—— 它們是當時的待裁定狀態，
+> 不是現在的結論。
+
+
 1. **`strict` 的預設值** —— 我預設 `False`。要改 `True` 說一聲（見第一節的代價）。
 2. **`source_ledger_id` 怎麼寫** —— 我預設帳本檔的檔名（`path.name`）。
    同一個檔案每次都給同一個值，所以 idempotency 成立；但如果 DL580 上有
@@ -272,5 +282,174 @@ Windows 換行那一類問題**在 Linux 上也能實跑重現** —— 直接�
 **必須在 DL580 實機上跑過才算數**。測試裡能證明的只有：
 本平台選到的後端（Linux → fcntl）實際鎖得起來也放得開，
 以及兩個後端都沒有時會大聲失敗。這一條沒有被覆蓋到，我不假裝它有。
+
+---
+
+---
+
+## 十、2026-12-08 追加：三種 `source_ledger_id` 寫法，與 Windows CI
+
+### 十-1 「都做」怎麼落地
+
+擁有者對「`source_ledger_id` 怎麼填」答**「都做」**，所以三種寫法都在
+`Mrliou_MRL_ledger_id()` 裡，由 `strategy` 挑。
+挑選順序：**參數 > 環境變數 `MRL_SYSTEMB_LEDGER_ID_STRATEGY` > `filename`**。
+
+這個欄位是匯入 idempotency 鍵的一半（schema 的
+`UNIQUE (source_ledger_id, source_line_no)`），所以**同一本帳每次都要給同一個值**，
+否則對帳器會把整本帳重新插一遍。三種寫法在這件事上的代價差很多，逐條寫清楚：
+
+| strategy | 值 | 代價 |
+|---|---|---|
+| **`filename`**（預設） | `metering.jsonl` | 穩定、可讀、同檔同值。**不同目錄下的同名帳本檔會被當成同一本帳** |
+| `relpath` | `dl580/metering.jsonl`（相對 `ledger_root`，一律 POSIX 斜線） | 同名不同目錄不會撞。**帳本根目錄搬家時值會變，idempotency 斷掉**。缺 `ledger_root` 或檔案不在它底下 → **拋例外，不默默退回檔名** |
+| `filename_sha256` | `metering.jsonl@3f2a...`（檔案位元組的 sha256 前 16 字元） | **帳本是 append-only，所以每寫一筆整檔雜湊就變** → 這個 id 每寫一筆就不一樣 → 對帳器每跑一次都會用新 id 把整本帳重新插一遍。**idempotency 完全不成立** |
+
+**`filename_sha256` 我不建議用**，它在這裡只因為擁有者要求三種都做。
+它那個後果**寫成了測試斷言**（`test_filename_sha256_的後果_append之後id就變了_idempotency不成立`），
+不是只寫在註解裡 —— 免得日後有人誤用。
+
+接線方式**全部是新增具預設值的具名參數**：
+`Mrliou_MRL_dualwrite_record_usage` 與 `Mrliou_MRL_reconcile` 各加
+`ledger_id_strategy` 與 `ledger_root`；**`source_ledger_id` 明確給值時一律優先**，
+所以既有呼叫端（含既有 16 項測試）行為一個字都沒變。
+
+### 十-2 `tools/` 的 CI 覆蓋 ＝ msvcrt 唯一的真實執行證據
+
+新增 `.github/workflows/mrl-dl580-tools-ci.yml`（**純新增，既有 workflow 一字未改**）。
+
+實讀 `.github/workflows/mrliouword-sdk-ci.yml`：它的 lint 只掃
+`mrliouword_agents/` 與 `modules/` → **`tools/` 先前完全沒有 CI 覆蓋**。
+
+新 workflow 的關鍵是 `strategy.matrix.os: [ubuntu-latest, windows-latest]`：
+
+- **`windows-latest` 上 `fcntl` 不存在、`msvcrt` 存在** → 模組會選到 msvcrt 那條鎖，
+  於是第九節說「在本容器無法執行、沒有被實跑過」的那段程式，
+  **在那一格會被真的執行**。
+- 文字模式把 `"\n"` 譯成 `"\r\n"` 這件事也只有在真的 Windows 上才會發生，
+  所以第九節 P2 的前提在那一格是**實測**而不是推論。
+- `fail-fast: false` —— Linux 那格紅不要把 Windows 那格取消掉，兩格的資訊都要。
+- 有一個 `Report platform and lock backend` 步驟，把 `sys.platform`、`os.linesep`、
+  以及模組實際選到的 `fcntl` / `msvcrt` **印出來**，不靠推論。
+- flake8 **不帶 `--exit-zero`** —— 這一支要真的會紅。
+  （順帶更正我自己：既有 CI 的第二條 flake8 是 `--max-line-length=88 --exit-zero`，
+  我先前回報寫成 100，門檻引用錯了；兩個長度實測都是 0，結論沒變。）
+
+**誠實標註**：`windows-latest` 綠 **不等於 DL580 實機綠**。
+它證明的是「在 Windows 上成立」。DL580 仍須自行重跑。
+
+### 十-3 新增測試
+
+| 組 | 檔 | 跑得到的地方 |
+|---|---|---|
+| 假 msvcrt 跑完 Windows 分支的控制流（重試／超時／解鎖／鎖在位移 0 的 1 個位元組） | `test_..._平台相容_v1.py` | 任何平台 |
+| 本平台**真實**文字模式換行的端到端（不寫死換行幾位元組，讓平台自己決定） | `test_..._平台相容_v1.py` | 任何平台；Windows 上即 CRLF 實測 |
+| 三種 `ledger_id` strategy 與各自的代價 | `test_..._帳本識別_v1.py`（新檔） | 任何平台 |
+
+> 假 msvcrt 證明的是**我這條分支的控制流對**，**不是** msvcrt 本身的行為。
+> 真正的 msvcrt 由 Windows runner 執行。這兩件事不混為一談。
+
+### 十-4b ✅ msvcrt 終於有真實執行證據了（2026-12-08，windows-latest）
+
+第九節寫「msvcrt 的鎖在本容器無法執行，沒有被任何測試實跑過」，
+那個洞到這一刻補起來了。**CI 的 windows-latest 那一格印出來的**：
+
+```
+platform = win32
+os.linesep = '\r\n'
+fcntl = None
+msvcrt = <module 'msvcrt' (built-in)>
+```
+
+`fcntl = None` + `msvcrt = <module ...>` → 模組**真的走了 msvcrt 那條路**。
+而那一格上：
+
+```
+test_本平台選到的後端可以實際上鎖與解鎖 PASSED
+```
+
+→ **真正的 `msvcrt.locking` 在真正的 Windows 上鎖得起來也放得開。**
+
+`os.linesep = '\r\n'` 那一格上，P2 的那組端到端測試也全過：
+
+```
+test_本平台文字模式的換行寬度是實測的不是假設的 PASSED
+test_真實文字模式寫入_位置精確_無分隔符 PASSED
+test_真實文字模式寫入_位置精確_檔尾缺換行要補分隔符 PASSED
+test_真實文字模式連寫三筆_每一筆的位置都對得上 PASSED
+test_真實文字模式寫入_對帳器掃出來的與雙寫端算的一致 PASSED
+```
+
+總計 **38 passed、16 skipped**（skip 的是需要 PostgreSQL 的那些，原因有印出來）。
+
+**仍然要講清楚**：windows-latest 綠 **不等於 DL580 實機綠**。
+它證明的是「在 Windows 上成立」。DL580 還有自己的問題（見十-5）。
+
+### 十-5 走到這裡才發現的三件事（都不是原本計畫裡的）
+
+Windows 那一格前後紅了三次，每一次都挖出一個真的問題：
+
+**1. 這兩個倉庫在 Windows 上 `git clone` 根本失敗**（最嚴重）
+
+```
+error: invalid path '.github/instructions/*.instructions.md'
+exit code 128
+```
+
+`git ls-files -z` 逐位元組掃出 **2 個檔名含 Windows 禁止字元**的檔：
+
+| 路徑 | 問題字元 |
+|---|---|
+| `.github/instructions/*.instructions.md` | `*` |
+| 倉庫根目錄的 `以下檔案的副本：…的?是…2.heic` | `?` |
+
+投影 840 檔中 2 個、源頭 main 969 檔中**同樣那 2 個**。
+→ **擁有者在 DL580 上拿不到這個倉庫。** 我寫在 DL580 執行指引裡的
+那個 `git clone` 本來就跑不起來，而這件事本來會等到他真的敲下去才爆。
+
+**我第一次的繞法（sparse-checkout）是錯的**：log 顯示 sparse 已經設定好了
+（`core.sparseCheckout true`、sparse-checkout 檔已寫），`git checkout` 還是同一個錯
+→ **Windows 版 git 在建立 index 項目時就拒絕這個路徑**，不是等到要建檔案才拒絕。
+最後改成「Linux 那格 checkout 後把檔案當 artifact 傳給 Windows 那格，
+Windows 上一行 git 都不跑」才通。
+
+**要不要改那兩個檔名是擁有者的決定**，我沒有自行動手 ——
+改名在 git 眼裡是刪除＋新增，碰到 LAW-2 NO_DELETE。
+CI 的繞法只讓 CI 能跑，**沒有解決 DL580 的問題**。
+
+**2. Windows 的 Python 標準輸出是系統代碼頁，中文會炸**
+
+```
+UnicodeEncodeError: 'charmap' codec can't encode characters in position 227-230
+```
+
+本專案的測試函式與測試檔名**是中文**。修法是 `PYTHONIOENCODING=utf-8`。
+**實測更正兩點**：真正決定 stdio 編碼的是 `PYTHONIOENCODING`
+（優先權高於 `PYTHONUTF8`，我第一次驗證時搞錯了，把自己強制回 cp1252）；
+而且 **pytest 自己沒有炸**（它有自己的 terminal writer，38 passed 照跑），
+炸的只有純 `print()`。DL580 是中文 Windows（代碼頁通常 cp950），同一個坑。
+
+**3. sparse checkout 下倉庫根目錄的 `.flake8` 不會被簽出**
+
+那份設定有 `extend-ignore = E501`，少了它 lint 會用預設值而紅。
+處理方式是把 `.flake8` 一起帶進 artifact，**同時**把兩行超過 88 字元的行縮短
+（這樣沒有設定檔也是 0）。`pytest.ini` 刻意不帶 —— 它有 `asyncio_mode = auto`，
+帶了就會要求 `pytest-asyncio`。
+
+---
+
+### 十-4 實跑驗證
+
+| 項目 | 輸出 |
+|---|---|
+| `tools/dl580/tests/` 全部（新建資料庫 `mrl_dw_r2`） | **54 passed，0 skipped** |
+| 同一套在**沒有** PostgreSQL 環境變數時（模擬 CI） | **38 passed，16 skipped**，每個 skip 都印出原因 |
+| flake8 `E9,F63,F7,F82` ／ complexity 10 + line 88（**不帶 `--exit-zero`**） | **各 0** |
+| 公開函式 AST 比對 | 消失 **0** 個，新增 `Mrliou_MRL_ledger_id` |
+| `git diff --diff-filter=D vs origin/main` | **0 刪檔** |
+
+過程中沙盒 PostgreSQL 掛掉一次（socket 殘留、程序沒了），
+重啟同一個 data 目錄後全綠。**這是環境問題，不是程式缺陷**，一併記下來，
+免得日後看到那次失敗紀錄誤判。
 
 ---

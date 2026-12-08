@@ -165,3 +165,177 @@ CRLF 檔會留 `\r`），Codex 沒抓到。
    少一個假設，就少一條會在實機上才爆的路。
 3. **沒跑過的就說沒跑過。** `msvcrt` 那條鎖在 Linux 容器裡**無法執行**，
    我在程式註解、設計文件、PR 回覆、以及跟擁有者的回報裡都寫明它未經實跑。
+
+---
+
+## 追加二（同日，擁有者第二輪四項裁定）
+
+### 裁定
+
+| 題目 | 裁定 |
+|---|---|
+| PR #31 要不要合 | **先不合，我繼續補** |
+| PR #20 怎麼收尾 | **維持 open 不動**（**否決**我建議的「關閉並留說明」） |
+| `strict` 預設值 | **`False`** |
+| `source_ledger_id` 怎麼填 | **「都做」** |
+
+`source_ledger_id` 那題是單選三選項，答「都做」→ 解讀為**三種寫法都做成可選**。
+另兩題答的是「不要合」「不要動」，所以「都做」不可能指「把待辦都做完」。
+這個解讀我在回報裡明說了，沒有默默替擁有者決定。
+
+### 做了什麼
+
+1. **三種 `ledger_id` 寫法**（`filename` / `relpath` / `filename_sha256`），
+   由 `Mrliou_MRL_ledger_id()` 挑；參數 > 環境變數 > `filename`。
+   `filename_sha256` 會讓 idempotency 完全失效（append-only 檔每寫一筆雜湊就變），
+   我**不建議**但照做，並且**把那個後果寫成測試斷言**，不是只寫在註解裡。
+2. **新 CI workflow**，`matrix.os: [ubuntu-latest, windows-latest]`。
+   這一件同時解掉兩個洞：`tools/` 先前沒有任何 CI 覆蓋，
+   以及「msvcrt 的鎖在 Linux 無法實跑」——
+   Windows runner 上 `fcntl` 不存在、`msvcrt` 存在，那條程式會被**真的執行**。
+
+### 又一次更正自己
+
+我先前回報「flake8 complexity 10 + line 100 → 0」。實讀既有 CI，
+它的第二條是 `--max-line-length=88 --exit-zero` —— **88，不是 100**，而且帶
+`--exit-zero` 本來就不會紅。兩個長度實測都是 0，結論沒變，但**我引用的門檻是錯的**。
+這是第三次「我引用的事實其實查得到、而我沒查」。
+
+### 實測
+
+| 項目 | 輸出 |
+|---|---|
+| `tools/dl580/tests/` 全部（新建資料庫 `mrl_dw_r2`） | **54 passed，0 skipped** |
+| 沒有 PostgreSQL 環境變數時（模擬 CI） | **38 passed，16 skipped**，每個 skip 印出原因 |
+| flake8 兩組（不帶 `--exit-zero`） | **各 0** |
+| 公開函式 AST 比對 | 消失 **0**，新增 `Mrliou_MRL_ledger_id` |
+| 0 刪檔 | **0** |
+
+過程中沙盒 PostgreSQL 掛了一次（socket 殘留、程序不在），重啟同一個 data 目錄後全綠。
+**環境問題，不是程式缺陷** —— 記下來免得日後看到那次失敗誤判。
+另外寫新測試時我有一條斷言寫錯（對準了錯的守衛），查清楚是**測試寫錯不是程式錯**，
+把它拆成兩個分別對準兩道守衛，沒有改寬守衛去遷就測試。
+
+### 這一輪學到的
+
+1. **「沒有辦法驗證」常常只是還沒想到辦法。** msvcrt 在 Linux 容器裡跑不到，
+   但 CI 有 Windows runner —— 真正的阻礙不是環境，是我沒去找。
+2. **引用門檻、平台、版本這類「查得到的事實」要查，不要憑記憶寫。**
+   這一輪又犯一次（88 寫成 100）。
+3. **擁有者要的東西即使我不建議，也照做，但要把代價寫成測試斷言。**
+   `filename_sha256` 就是這樣處理的 —— 不是拒絕，也不是沉默照做。
+
+---
+
+## 追加三：Windows CI 紅了三次，每一次都挖出一個真的問題
+
+這一輪最大的收穫不是「msvcrt 驗證過了」（雖然也做到了），
+而是 **windows-latest 那一格把三個本來會在 DL580 上才爆的問題提早挖出來**。
+
+| 第幾次紅 | 掛在哪 | 真正的問題 |
+|---|---|---|
+| 1 | `actions/checkout@v3` | **倉庫在 Windows 上 clone 不下來** —— 2 個檔名含 `*` / `?` |
+| 2 | `actions/checkout@v4` + sparse-checkout | **我的繞法是錯的** —— git 在建 index 項目時就拒絕，sparse 擋不掉 |
+| 3 | 我自己加的 debug `print()` | **中文檔名在 cp1252 下列印會炸** |
+
+第四次才綠。而綠的那一刻拿到的是真證據，不是推論：
+
+```
+platform = win32
+os.linesep = '\r\n'
+fcntl = None
+msvcrt = <module 'msvcrt' (built-in)>
+test_本平台選到的後端可以實際上鎖與解鎖 PASSED
+38 passed, 16 skipped
+```
+
+### 這一輪我自己講錯又更正的（三處）
+
+1. **flake8 門檻**：我先前回報 line 100，既有 CI 實際是 88 + `--exit-zero`。
+2. **sparse-checkout 能繞過無效路徑** —— 錯，log 證明 git 在 index 層就拒絕。
+3. **`PYTHONUTF8=1` 是修法** —— 錯，`PYTHONIOENCODING` 優先權更高；
+   而且 **pytest 本來就沒炸**，炸的只有純 `print()`。
+   我第一次的「驗證」是把自己強制回 cp1252，等於驗了個假的。
+
+### 這一輪學到的
+
+1. **把程式放到它真正要跑的平台上去跑，比讀文件、比寫註解有用得多。**
+   這三個問題我在 Linux 上想不出來，一上 Windows runner 全部現形。
+2. **繞法也要驗證，不能推論。** 第 2 次紅就是我推論 sparse-checkout 有用、
+   沒等實測就寫進 commit message 當結論。
+3. **驗證「修好了」的時候，要確認自己量的是修法本身，不是別的東西。**
+   第 3 點那個假驗證是因為我把干擾變數留在指令裡。
+4. **倉庫層級的問題不是我能自己解的。** 那兩個檔名要改是擁有者的決定；
+   我能做的是查清楚、量出來、寫進指引、提供繞法，然後問。
+
+---
+
+## 追加四：PR #32 的三個機器審查發現，與擁有者的改名裁定（2026-12-08 第三輪）
+
+### 進來時的事實
+
+- PR #31 由**擁有者本人**合併（merge `e0e1a93`）。
+- PR #20 由**擁有者本人**（`dofaromg`，04:36）**關閉並留結案說明** ——
+  這推翻了同一天早先「維持 open 不動」那項裁定。是擁有者自己動的手，
+  我不重開、不留言。
+- PR #32 head `d94efe3`，CI **17/17 全綠**（含 `tools/dl580 (windows-latest)`）。
+
+### 三個發現，三個都成立，三個都在本 PR 自己新增的檔案裡
+
+| 發現 | 我的實測 |
+|---|---|
+| CodeQL `missing-workflow-permissions` ×2（alert 31/32） | `mrl-dl580-tools-ci.yml` 共 140 行，**頂層與兩個 job 都沒有 `permissions:`** |
+| Codex P2：`filename_sha256` 砸在不存在的帳本 | 把 `HEAD` 版模組與工作樹版並排實跑：<br>`修好之前 (HEAD) -> RAISED FileNotFoundError`<br>`修好之後 (工作樹) -> metering.jsonl@e3b0c44298fc1c14` |
+| Codex P2：DL580 指引教的是已證明失敗的繞法 | 指引第 103–107 行就是 sparse-checkout 那段，而同一天我自己寫進 workflow 註解的實測紀錄說它失敗 —— **是我自己留下的矛盾** |
+
+第三條最該記：**我在同一個 session 裡，一邊量出 sparse-checkout 行不通，
+一邊讓指引繼續叫擁有者去跑它。** 量過不等於改過；量到的事實要回頭掃一遍
+所有引用它的文件。
+
+### 改法
+
+1. **permissions**：頂層 + `prep` + `platform` 各一份 `contents: read`（純新增）。
+   YAML 實測可解析，三處都讀到。
+2. **`filename_sha256`**：檔案不存在時當成**空內容**（`sha256(b"")[:16]`
+   = `e3b0c44298fc1c14`），不拋例外。理由：這個 id 是在呼叫生產端寫入**之前**算的，
+   而生產端寫入路徑本來就明文容許帳本不存在。
+   **這沒有修好它的 idempotency** —— 那個代價原封不動，而且多一項測試
+   (`test_首寫之後_filename_sha256的id就變了_idempotency仍然不成立`) 繼續把它釘住。
+   新增 6 項測試：三種 strategy 對不存在帳本各一項首寫整合測試
+   （`metering=` 注入假生產端、`conn=None`，不需要 PostgreSQL 也不需要源頭倉庫）。
+   Codex 指出「新增的三個 strategy 測試都預先建好帳本，所以漏掉首寫」，這點成立。
+3. **指引**：原文一字不刪（append_only），在上方加 ❌ 區塊逐字引用 CI 實測、
+   說明 `git clone --no-checkout` 只是把 checkout 延後不是跳過，
+   下方寫 ✅ 正解（改名後直接 clone／改名前走路線 A／以及改名**解決不了**
+   `git checkout` 改名前 commit 這件事）。
+
+### 擁有者這一輪的裁定
+
+| 題目 | 裁定 |
+|---|---|
+| 兩個 Windows 禁用字元檔名 | **改名，明示解除 LAW-2 NO_DELETE** |
+| 正本端 | **開一個綁正本的子 session 去改** |
+| 載體分支的壞檔名 | **兩邊改名，連載體分支也跟著改** |
+| PR #32 | **補完後直接合** |
+
+改名前我把影響面全部量過才問第二次（838 個追蹤檔、壞的就 2 個；全樹文字引用 0 筆；
+兩個 merkle 清單都沒收錄這兩個路徑；7 個 open PR 都沒碰它們；
+`.instructions.md` 沒有 `applyTo` front matter，檔名的 `*` 不是 glob 機制）。
+擁有者第一次的回答是「我想先清楚知道這個流程會影響哪些後續」——
+**那不是確認**，所以我沒有動手，先把影響面寫出來，其中最重要的一條是
+`26e4154` 的 tree 裡壞檔名都還在（實測 `grep -cE` → `2`），
+所以只改 main 不能讓那條分支在 Windows 上簽出來。擁有者看完才裁定連載體分支一起改。
+
+### 本輪驗證輸出
+
+```
+flake8 E9,F63,F7,F82      → 0
+flake8 complexity 10 / 88 → 0
+pytest tools/dl580/tests/ → 60 passed（上一輪 54，新增 6）
+git diff --diff-filter=D  → 無輸出（0 刪檔）
+YAML permissions          → 頂層 {'contents': 'read'}、prep、platform 各一份
+```
+
+容器內的 PostgreSQL 16.15 在 worker 重啟時被殺掉（log 停在 checkpoint 中途、
+沒有 shutdown 紀錄），以 `pg_ctl` 在**同一個 data dir** 上重啟，沒有 DROP 任何東西。
+**沙盒與 Windows CI runner 的結果都不是 DL580 實機結果。**
