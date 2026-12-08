@@ -1,0 +1,276 @@
+# SystemB 商業層 — DL580 計量雙寫設計 v1
+
+- 擁有者裁定日：2026-12-08（帳本正本 = **C：雙寫**）
+- 程式：`tools/dl580/Mrliou_MRL_DL580_metering_dualwrite_v1.py`
+- 測試：`tools/dl580/tests/test_Mrliou_MRL_DL580_metering_dualwrite_v1.py`
+- schema：`tools/dl580/sql/Mrliou_MRL_SystemB_metering_ledger_v1.sql`
+- origin_signature: MrLiouWord
+
+---
+
+## 一、先講清楚：**對稱的 C 做不到**
+
+這一節不是免責聲明，是設計的前提。
+
+實讀源頭 main 的 `modules/MRL_SystemB_CommerceLayer/Mrliou_MRL_Metering_v1.py`
+（611 行）第 242–307 行：
+
+- `Mrliou_MRL_record_usage(...)` 以 `path.open("a")` **append 一行就回傳**
+- `.jsonl` 是 append-only，LAW-2 由檔案層保證 → **寫下去無法回滾**
+
+所以「兩邊都成功、否則都不寫」在這個結構上**不可能實作**。
+任何聲稱做到的寫法都是假的。本模組實作的 C 是：
+
+> `.jsonl` 先寫（它是 LAW-2 保護的那一份）
+> → Postgres 緊接著寫（**同一個呼叫內**，不是事後批次）
+> → 兩邊分歧時 **`.jsonl` 為準**
+> → Postgres 漏掉的由 `Mrliou_MRL_reconcile` 補上
+
+這仍然是雙寫（兩邊都在正常路徑上即時寫），與 B 的「事後批次鏡像」不同。
+但它**不是**兩階段提交，本文件不把它寫成是。
+
+### `strict` 的取捨
+
+| 值 | Postgres 失敗時 | 代價 |
+|---|---|---|
+| `False`（**預設**） | 不拋例外，回傳值標出 `mirrored=False` 與 `mirror_error`，缺口由對帳器補 | 鏡像會暫時落後 |
+| `True` | 拋 `MrliouMRLDualWriteError` | **呼叫端收到例外，但那一筆已經在 `.jsonl` 裡**（無法回滾）→ 例外**不代表沒記到用量**，很容易被誤讀成「這筆沒算到」而重送 |
+
+預設 `False` 的理由：資料庫一斷就連計量都停擺，比鏡像暫時落後更糟。
+**要改成 `True` 是擁有者的決定**，說一聲即可（`strict=` 是參數，不用改程式）。
+
+測試第 5 項（`test_資料庫不可用_strict_True_拋例外但jsonl已經寫進去了`）
+就是把這個不可回滾性寫成斷言，免得日後有人以為 `strict=True` 等於原子性。
+
+---
+
+## 二、怎麼知道「剛寫的那一行在哪」
+
+生產端有三個實讀到的事實，直接決定了程式長相：
+
+| 實讀事實 | 後果 |
+|---|---|
+| `Mrliou_MRL_record_usage` **不回傳行號也不回傳位移** | 要自己定位 |
+| **沒有任何檔案鎖**（只靠 `"a"` 模式的 `O_APPEND`） | 併發下無法事後數行 |
+| 寫入前可能先補一個分隔 `"\n"`（`_Mrliou_MRL_needs_newline_separator`） | 不能把「寫前大小」直接當位移 |
+
+做法：包裝層鎖一個**獨立的 lock 檔**（`<帳本檔名>.mrl-dualwrite.lock`，不碰帳本檔），
+在鎖內做「量大小 → 呼叫生產端 → 再量大小」，再以
+`json.dumps(record, ensure_ascii=False, allow_nan=False).encode("utf-8")`
+重建生產端寫出的同一串位元組（參數與生產端第 297 行逐字一致），
+由前後大小差推出補了幾個位元組，得到精確位移，**再逐位元組讀回來比對**。
+比不過就拋例外，不鏡像可疑資料。
+
+> **誠實標註**：這個鎖只約束走本模組的呼叫端。
+> **直接呼叫 `Mrliou_MRL_record_usage` 的程式繞得過它。**
+> 那些由對帳器補 —— 測試第 8 項就是這個情境的端到端驗證。
+
+### `source_line_no` 是**位置**，不是行序號
+
+存的是「該行第一個位元組的 1-based 位置」（位移 + 1）。
+
+- 行號要數整個檔案（每次寫入 O(檔案大小)），位置是 O(1) 且精確
+- 第一行的位移是 0 → 位置 1，所以 schema 的 `CHECK (source_line_no >= 1)` 剛好正確
+- 欄位名留著 `line_no` **不改**（schema 已驗證過，改名要整套重驗）；
+  語意寫在該 SQL 的註解裡
+
+---
+
+## 三、不做的事（邊界）
+
+- **不發任何 DDL。** 表不存在就拋例外。
+  `registry/patterns/mrl_MRL_SystemB_CommerceLayer_v1.0.yaml` 的
+  `deployment_boundary` 明文寫「不建立或變更資料庫表（LAW-1 不動）」。
+  DDL 由人在 DL580 上手動套用。
+- **不改、不複製生產端的驗證邏輯。** 全部走 `Mrliou_MRL_record_usage`：
+  它拒絕的（qty 負數／NaN／Infinity／bool／空 grantee／未知單位／缺 environment），
+  這裡一樣拒絕，而且是**同一份程式**拒絕的。它失敗 → 兩邊都沒有新資料。
+  測試第 3 項對 7 種輸入逐一驗這件事。
+- **不在倉庫內放任何憑證。**
+- 不改 `modules/MRL_SystemB_CommerceLayer/` 任何一個檔（而且它們在源頭，本分支在投影）。
+
+---
+
+## 四、驅動與憑證：兩題都不用答了
+
+### 驅動無關 —— 而且是**實測**的，不是宣稱
+
+`psycopg`（3.x）與 `pg8000` 的 DB-API `paramstyle` 都是 `format`（`%s`），
+SQL 只寫一份。`Mrliou_MRL_connect` 收一個可選的 `connect_fn`，
+預設依序試 `psycopg` → `pg8000`，兩個都裝不到就大聲失敗。
+
+測試第 10 項用 **pg8000 實跑同一份 SQL**。這一項第一次跑就抓到兩個我寫錯的地方：
+
+1. **`pg8000` 1.31.8 的 `Cursor` 不支援 context manager** —— 原本寫
+   `with conn.cursor() as cur:`，psycopg 全綠、pg8000 丟
+   `TypeError: 'Cursor' object does not support the context manager protocol`。
+   DB-API 2.0 本身也只保證 `close()`。→ 自己包了 `_Mrliou_MRL_cursor`。
+2. 兩個驅動的結果列容器型別不同：**psycopg 回 list-of-tuple，pg8000 回 tuple-of-list**。
+   本模組不依賴它（只用 `rowcount`），但自己寫查詢的人要注意。
+
+→ 擁有者之後選哪個驅動都不用改程式，只是 DL580 上裝哪個套件的差別。
+`deployment_boundary` 的「純 Python 函式庫」那條若要嚴格遵守就裝 `pg8000`；
+要效能與成熟度就裝 `psycopg[binary]`。**兩條路程式都支援。**
+
+### 憑證無關，且不經過本模組
+
+- `psycopg` 走 libpq：DSN 裡不放密碼，libpq 自己解析 `PGPASSWORD` 或 `~/.pgpass`
+- `pg8000` 不走 libpq：從 `PG*` 環境變數取值
+
+→ **「環境變數 vs `~/.pgpass`」這一題不需要答案了**：兩個都能用，程式一行都不用改。
+
+---
+
+## 五、對帳器
+
+`Mrliou_MRL_reconcile(conn, ledger_path, source_ledger_id)` 掃 `.jsonl`，
+把 Postgres 缺的補上。可重複跑，idempotent（靠
+`ON CONFLICT (source_ledger_id, source_line_no) DO NOTHING`）。
+
+它補兩種缺口：
+
+1. 雙寫時 Postgres 失敗（`strict=False` 刻意降級的那些）
+2. 繞過本模組、直接呼叫 `Mrliou_MRL_record_usage` 寫進去的那些
+
+每一行各用一個 `SAVEPOINT`：一行壞掉不會把整批交易拖掉。
+JSON 解析失敗或違反 ledger 表約束的行，進 `metering_ledger_malformed`
+並附失敗原因 —— 壞行留在 `.jsonl` 原處不改寫（LAW-2），
+鏡像也必須能表示它們，否則「鏡像裡沒有」會被誤讀成「帳本裡沒有」。
+
+---
+
+## 六、實跑驗證（沙盒，**不是 DL580 實機**）
+
+容器內 PostgreSQL **16.15**、psycopg **3.3.9**、pg8000 **1.31.8**、Python 3.13。
+取得乾淨狀態的方式：**新建**測試資料庫，**沒有 `DROP` 任何既有 schema、資料庫或資料**
+（append-only trigger 本來也會擋 `DELETE` / `TRUNCATE`，所以測試之間用
+獨一無二的 `source_ledger_id` 隔離，不清表）。
+
+```
+16 passed
+```
+
+| # | 測試 | 驗的是什麼 |
+|---|---|---|
+| 1 | 正常雙寫一筆 | 兩邊都有；`raw_line_bytes` 與檔案位元組**逐位元組相同**；位置 = 1；sha256 相符 |
+| 2 | 同秒同內容兩筆 | `.jsonl` 兩行、Postgres **兩列**、位置不同、雜湊相同 —— Codex 那條 finding 的端到端回歸 |
+| 3 | 生產端驗證失敗 ×7 | `qty` 負數／NaN／Infinity／`True`、`grantee` 空白、`environment` 空、未知單位 → **兩邊都沒有新資料** |
+| 4 | DB 不可用 + `strict=False` | 不拋；`.jsonl` 有一筆；`mirror_error` 標出原因 |
+| 5 | DB 不可用 + `strict=True` | 拋例外，**但 `.jsonl` 那一筆已經在裡面**（把第一節的不可回滾寫成斷言） |
+| 6 | 對帳器 | 補上第 4 項的缺口；再跑一次 `inserted=0`、`already=1`（idempotent） |
+| 7 | 檔尾缺換行 | 生產端補分隔符後，位置仍精確（`size_before + 2`），兩邊對得上 |
+| 8 | 繞過包裝層 | 直接呼叫生產端 → 鏡像缺那筆 → 對帳器補上 |
+| 9 | 壞行 | `{"truncated"` → `malformed=1`、`inserted=0`，`raw_bytes` 原樣留存 |
+| 10 | pg8000 | 同一份 SQL 在第二個驅動上實跑（抓到上面第四節那兩個錯） |
+
+**交叉驗證**：補完稀疏 checkout 後，生產端自己的測試
+（`modules/MRL_SystemB_CommerceLayer/tests/` + `modules/MRL_SystemA_ParticleLayer/tests/`）
+**129 passed** —— 本模組只借用它，沒有破壞它。
+
+> 第一次跑那套時有 7 項失敗，查清原因是**我的稀疏 checkout 只拿了 `modules/`**，
+> 缺 `core/particle_dict.json`、`registry/system_registry.yaml`、
+> `docs/references/licenses/chatserver-license.txt`。補上後全綠。
+> 那不是程式缺陷，也不是我造成的 —— 記下來免得日後誤判。
+
+**DL580 上要自己重跑一次再採信。** 沙盒結果不等於實機結果。
+
+### DL580 上怎麼跑
+
+```bash
+# 前提：DDL 已由人套用過（本程式永不發 DDL）
+# 驅動裝其一
+pip install 'psycopg[binary]'     # 或 pip install pg8000
+
+export MRL_SYSTEMB_REPO_ROOT=/path/to/mrliouword-system   # source_of_truth 的根目錄
+export MRL_SYSTEMB_PG_DSN='host=/var/run/postgresql port=5432 user=mrl dbname=mrl'
+# 密碼不放這裡：psycopg 走 libpq，用 PGPASSWORD 或 ~/.pgpass
+
+python3 -m pytest tools/dl580/tests/ -v \
+  -p no:cacheprovider
+# 需另外設 MRL_DUALWRITE_TEST_SOCKDIR / _PORT / _USER，見測試檔開頭
+```
+
+---
+
+## 七、仍要擁有者裁定的（兩項，都有可用預設值）
+
+1. **`strict` 的預設值** —— 我預設 `False`。要改 `True` 說一聲（見第一節的代價）。
+2. **`source_ledger_id` 怎麼寫** —— 我預設帳本檔的檔名（`path.name`）。
+   同一個檔案每次都給同一個值，所以 idempotency 成立；但如果 DL580 上有
+   **不同目錄下同名的帳本檔**，它們會被當成同一本帳。
+   要改成「相對於帳本根目錄的路徑」或「加上檔案內容雜湊」，說一聲
+   —— 這是 `source_ledger_id=` 參數，不用改程式。
+
+兩項都不卡進度。
+
+---
+
+## 八、未改動
+
+- 未改 `modules/MRL_SystemB_CommerceLayer/` 與 `modules/MRL_SystemA_ParticleLayer/` 任何一個檔
+- 未改 `registry/`、`.mrliou/`、既有 MIT 授權宣告
+- 未填費率（`Mrliou_MRL_rate_card_決策資訊表_v1.md` 維持 0 價格）
+- 未發任何 DDL；未 `DROP` 任何資料庫物件；臨時實例與測試資料庫全部保留
+- 0 刪檔
+
+---
+
+## 九、2026-12-08 追加：DL580 是 Windows，我第一版寫的是 Unix-only 的程式
+
+Codex 在 PR #31 留了兩條 finding（P1、P2），**兩條都實測成立**，而且根因同一個：
+**我把 DL580 當成 POSIX 在寫**，可是 DL580 的 platform 是 `win32` ——
+這件事就寫在**我自己寫的** `docs/commerce/Mrliou_MRL_移植到源頭_DL580執行指引_v1.md`
+第 114 行（`hostname / platform` = `MRL-DL580` / `win32` / x64）。
+不是臆測，是查我自己的文件就能查到的事實。
+
+查證之後我又自己找到第三條同根因的問題，Codex 沒抓到。
+
+| # | 問題 | 在 DL580 上的實際後果 |
+|---|---|---|
+| **P1** | 第 45 行 `import fcntl` 是**無條件**的，而 fcntl 只有 POSIX 有 | **import 就 `ModuleNotFoundError`**。雙寫與對帳一行都跑不起來，跟資料庫設定無關 |
+| **P2** | 位置計算假設結尾換行是 **1 個位元組** | 生產端用 `path.open("a", encoding="utf-8")`，**文字模式、預設 newline**，Windows 上 `"\n"` 被譯成 `"\r\n"`（2 個位元組）。沒有分隔符時 `written = len + 2`，舊公式把多出來的 `\r` 誤認成「前面補了分隔符」，`offset` 偏 1 → 位元組比對失敗 → **每一筆正常雙寫都在 `.jsonl` 已經寫進去之後拋例外**，`strict=False` 也擋不住（這個 raise 在定位段，不在鏡像段） |
+| **我自己查到的** | `Mrliou_MRL_scan_ledger` 只 `rstrip(b"\n")` | CRLF 檔上每一行尾端留一個 `\r`，對帳器存進 `raw_line_bytes` 與 `source_line_sha256` 的位元組**和雙寫端存的不一樣**（雙寫端存的是不含任何換行的那一行） |
+
+### 改法
+
+**P1 —— 鎖做成可插拔，兩個後端都是可選匯入**
+
+`fcntl`（POSIX）與 `msvcrt`（Windows）各包一層 `try/except ModuleNotFoundError`，
+取鎖時依序挑；**兩個都沒有就拋例外，不會在沒有鎖的情況下硬寫**
+（沒有鎖就無法保證「量大小 → 寫 → 再量大小」不被插入，算出來的位置會是錯的，
+那比拋例外糟）。Windows 用 `LK_NBLCK` 自己重試到 30 秒，不用 `LK_LOCK`
+（它只重試 10 秒就放棄，錯誤也不好判斷）。
+
+**P2 —— 不再假設換行是幾個位元組，改成實測**
+
+舊：`separator = written - (len(line_bytes) + 1)`，只接受 0 或 1。
+新：把這次 append 的那一段位元組**讀回來**，在裡面 `find(line_bytes)`。
+找到就是答案（`find` 本身就是逐位元組比對），並且要求
+「這一段扣掉我們那一行之後，剩下的只能是換行位元組」。
+`"\n"`、`"\r\n"`、甚至生產端日後改寫法，都不用再改這裡。
+「有人繞過鎖同時 append」這個偵測沒有失去 —— 改由那條 padding 檢查擋下。
+
+**第三條 —— `rstrip(b"\r\n")`**
+
+### 實跑驗證
+
+| 項目 | 輸出 |
+|---|---|
+| 平台相容測試（新檔，**不需要 PostgreSQL**，任何機器都跑得到） | **14 passed** |
+| 雙寫測試全部（新建資料庫 `mrl_dw_fix`） | **30 passed**（原 16 + 新 14） |
+| flake8 `E9,F63,F7,F82` ／ complexity 10 + line 100 | **各 0** |
+| 模擬 Windows：攔掉 `fcntl` 的 import 之後再 import 本模組 | **import OK**；`fcntl=None, msvcrt=None`；取鎖時大聲失敗 |
+| 舊公式在 CRLF 上重算一次 | `written=62 expected=61 separator=1` → `offset` 偏 1 → 必定拋例外 |
+
+Windows 換行那一類問題**在 Linux 上也能實跑重現** —— 直接把 `"\r\n"` 寫進檔案即可，
+不需要 Windows。所以 P2 與第三條是真的被測試擋住了。
+
+### 還是沒被驗證的那一塊（誠實標註）
+
+**`msvcrt` 的鎖在本容器（Linux）無法執行，沒有被任何測試實跑過。**
+它的正確性目前只有「照 msvcrt 的語意寫」這個程度的保證，
+**必須在 DL580 實機上跑過才算數**。測試裡能證明的只有：
+本平台選到的後端（Linux → fcntl）實際鎖得起來也放得開，
+以及兩個後端都沒有時會大聲失敗。這一條沒有被覆蓋到，我不假裝它有。
+
+---
