@@ -57,10 +57,21 @@ on:
       - '.github/workflows/mrl-dl580-tools-ci.yml'
   workflow_dispatch:
 
+# CodeQL 的 actions/missing-workflow-permissions 指出這支 workflow 沒有收斂
+# GITHUB_TOKEN 的權限（alert 31 / 32）。本 workflow 只需要讀程式碼：
+#   - actions/checkout@v4 需要 contents: read
+#   - upload-artifact@v4 / download-artifact@v4 走 ACTIONS_RUNTIME_TOKEN，
+#     不吃 GITHUB_TOKEN 的 permissions，所以不需要額外權限
+# 頂層與每個 job 都寫一份：CodeQL 的兩個 anchor 都落在 job 區域。
+permissions:
+  contents: read
+
 jobs:
   prep:
     name: 取出 tools/dl580（在 Linux 上做，Windows 的 git 過不了）
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
 
@@ -84,6 +95,8 @@ jobs:
     name: tools/dl580 (${{ matrix.os }})
     needs: prep
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
     strategy:
       fail-fast: false      # Linux 紅不要把 Windows 那格取消掉 —— 兩格的資訊都要
       matrix:

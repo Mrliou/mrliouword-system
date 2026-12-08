@@ -376,3 +376,122 @@ def test_真實文字模式寫入_對帳器掃出來的與雙寫端算的一致(
             (dw.Mrliou_MRL_line_position(ledger, size_before, line_bytes), line_bytes)
         )
     assert list(dw.Mrliou_MRL_scan_ledger(ledger)) == expected
+
+
+# ---------------------------------------------------------------------------
+# 帳本還不存在時的首寫（Codex P2，2026-12-08 實測成立）
+#
+# 原缺陷：Mrliou_MRL_ledger_id 的 "filename_sha256" 分支無條件 path.read_bytes()，
+# 而 Mrliou_MRL_dualwrite_record_usage 在呼叫生產端寫入**之前**就要算這個 id
+# → 新帳本的第一筆用量以 FileNotFoundError 收場，**什麼都沒記到**。
+# 先前新增的三個 strategy 測試都預先建好帳本，所以漏掉這條路（Codex 指出的也是這點）。
+#
+# 這組測試刻意**不預先建立帳本**。不需要 PostgreSQL、不需要源頭倉庫：
+# 用 metering= 注入一個照 _mimic_production_append 寫檔的假生產端，conn=None。
+# ---------------------------------------------------------------------------
+EMPTY_SHA256_PREFIX = "e3b0c44298fc1c14"  # = sha256(b"").hexdigest()[:16]
+
+
+class _FakeProduction:
+    """假生產端：寫法與 _mimic_production_append 完全一樣，回傳 record。
+
+    刻意不複製生產端的驗證邏輯 —— 這組測試要驗的是「帳本不存在時不會崩」，
+    不是驗證規則；驗證規則由需要源頭倉庫的那個測試檔負責。
+    """
+
+    def Mrliou_MRL_record_usage(
+        self, path, grantee, axis, unit, qty, environment, note=None
+    ):
+        import json
+
+        record = {
+            "meter": "Mrliou_MRL_Metering_v1",
+            "grantee": grantee,
+            "axis": axis,
+            "unit": unit,
+            "qty": qty,
+            "environment": environment,
+            "note": note,
+        }
+        text = json.dumps(record, ensure_ascii=False, allow_nan=False)
+        _mimic_production_append(Path(path), text)
+        return record
+
+
+def test_帳本不存在時_三種strategy都不拋例外(tmp_path):
+    """回歸：修好之前，filename_sha256 這一行會 FileNotFoundError。"""
+    ledger = tmp_path / "metering.jsonl"
+    assert not ledger.exists()
+    assert dw.Mrliou_MRL_ledger_id(ledger, "filename") == "metering.jsonl"
+    assert (
+        dw.Mrliou_MRL_ledger_id(ledger, "relpath", ledger_root=tmp_path)
+        == "metering.jsonl"
+    )
+    assert dw.Mrliou_MRL_ledger_id(ledger, "filename_sha256") == (
+        f"metering.jsonl@{EMPTY_SHA256_PREFIX}"
+    )
+
+
+def test_帳本不存在時_filename_sha256_是空位元組的摘要(tmp_path):
+    """空檔與不存在的檔必須給同一個 id —— 「不存在」就是「空帳本」。"""
+    missing = tmp_path / "missing.jsonl"
+    empty = tmp_path / "missing2.jsonl"
+    empty.write_bytes(b"")
+    assert dw.Mrliou_MRL_ledger_id(missing, "filename_sha256").split("@")[1] == (
+        dw.Mrliou_MRL_ledger_id(empty, "filename_sha256").split("@")[1]
+    )
+
+
+@pytest.mark.parametrize("strategy", ["filename", "relpath", "filename_sha256"])
+def test_首寫_帳本不預先建立_三種strategy都寫得進去(tmp_path, strategy):
+    """端到端首寫：不拋例外、帳本出現、恰好一行、位置是 1。"""
+    ledger = tmp_path / "metering.jsonl"
+    assert not ledger.exists()
+
+    result = dw.Mrliou_MRL_dualwrite_record_usage(
+        ledger,
+        "mrliou",
+        "sdk_call",
+        "call",
+        1,
+        "dl580",
+        None,
+        conn=None,
+        strict=False,
+        ledger_id_strategy=strategy,
+        ledger_root=tmp_path,
+        metering=_FakeProduction(),
+    )
+
+    assert ledger.exists(), "首寫之後帳本必須存在"
+    assert result["source_line_no"] == 1, "第一行的位置必須是 1（位移 0 + 1）"
+    assert result["mirrored"] is False  # conn=None
+    assert result["mirror_error"] == "no connection given"
+    assert len(list(dw.Mrliou_MRL_scan_ledger(ledger))) == 1, "必須恰好一行"
+
+    if strategy == "filename_sha256":
+        # 首寫時算的是「寫入前」的內容 = 空 → 空摘要。
+        assert result["source_ledger_id"] == f"metering.jsonl@{EMPTY_SHA256_PREFIX}"
+    else:
+        assert result["source_ledger_id"] == "metering.jsonl"
+
+
+def test_首寫之後_filename_sha256的id就變了_idempotency仍然不成立(tmp_path):
+    """修掉崩不等於修好 idempotency —— 把這件事繼續明確斷言出來。"""
+    ledger = tmp_path / "metering.jsonl"
+    before = dw.Mrliou_MRL_ledger_id(ledger, "filename_sha256")
+    dw.Mrliou_MRL_dualwrite_record_usage(
+        ledger,
+        "mrliou",
+        "sdk_call",
+        "call",
+        1,
+        "dl580",
+        None,
+        conn=None,
+        strict=False,
+        ledger_id_strategy="filename_sha256",
+        metering=_FakeProduction(),
+    )
+    after = dw.Mrliou_MRL_ledger_id(ledger, "filename_sha256")
+    assert before != after, "append 之後整檔雜湊必須變 —— 這正是它不該當預設的理由"

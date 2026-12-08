@@ -321,6 +321,15 @@ def Mrliou_MRL_ledger_id(
         把整本帳重新插一遍，**idempotency 完全不成立**。
         我不建議用它；它在這裡只因為擁有者要求「三種都做」。
         要用的話請清楚知道上面這個後果（有一項測試專門把它斷言出來）。
+
+        **帳本檔還不存在時**（新帳本的第一筆）：當成**空內容**，
+        即 `sha256(b"")[:16]` = "e3b0c44298fc1c14"，**不拋例外**。
+        理由：`Mrliou_MRL_dualwrite_record_usage` 在呼叫生產端寫入**之前**
+        就要算這個 id，而生產端的寫入路徑本來就明文容許帳本不存在
+        （它自己用 `path.exists()` 判斷要不要補分隔符）。
+        先前這裡無條件 `path.read_bytes()`，會讓新帳本的第一筆用量
+        在任何東西被寫下之前就 `FileNotFoundError`，**什麼都沒記到**。
+        這個修正只處理那個崩；上面 idempotency 不成立的代價**沒有改變**。
     """
     path = Path(ledger_path)
     chosen = strategy or os.environ.get(LEDGER_ID_STRATEGY_ENV) or "filename"
@@ -352,7 +361,12 @@ def Mrliou_MRL_ledger_id(
         return rel.as_posix()
 
     # filename_sha256
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    # 檔案不存在 = 空帳本 → 雜湊空位元組。不能拋例外：這裡是在寫入之前跑的。
+    try:
+        content = path.read_bytes()
+    except FileNotFoundError:
+        content = b""
+    digest = hashlib.sha256(content).hexdigest()
     return f"{path.name}@{digest[:LEDGER_ID_HASH_CHARS]}"
 
 

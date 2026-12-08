@@ -96,6 +96,34 @@
 > **要不要改那兩個檔名是擁有者的決定，我沒有自行動手** ——
 > 改名在 git 眼裡是刪除＋新增，碰到 LAW-2 NO_DELETE。
 >
+> ---
+>
+> ## ❌ 下面這段 sparse-checkout 繞法**已實測失敗，不要照做**
+>
+> **更正（2026-12-08，Codex 在 PR #32 指出，我核對自己的 CI 日誌後確認成立）**：
+> 下面那段 recipe 是我在知道它會失敗**之前**寫下的，而它與同一天我自己寫進
+> `.github/workflows/mrl-dl580-tools-ci.yml` 的實測紀錄**互相矛盾**。
+> 原文依 append_only 保留在下面，但**它是錯的**。
+>
+> 實測（逐字引用那支 workflow 的註解，兩次都是 Windows runner）：
+>
+> ```
+> 第一次：actions/checkout@v3 整個倉庫 →
+>   error: invalid path '.github/instructions/*.instructions.md'、exit 128
+> 第二次：actions/checkout@v4 + non-cone sparse-checkout（只要 /tools/dl580/）→
+>   log 顯示 sparse 已設定（core.sparseCheckout true、sparse-checkout 檔已寫），
+>   但 git checkout **還是同一個錯**。
+> 結論：Windows 版 git 在**建立 index 項目**時就拒絕這個路徑，
+> 不是等到要在工作樹建檔案才拒絕 —— 所以 sparse-checkout 擋不掉它，
+> 只要 git 碰這個 commit 的樹就一定失敗。
+> ```
+>
+> `git clone --no-checkout` 也不是出路：`git clone -h` 說它是
+> 「don't create a checkout」，只是把那一步**延後**到下面那幾行的 `git checkout`，
+> 而失敗就發生在那一步。
+>
+> ---
+>
 > **在擁有者裁定之前，DL580 上可用的繞法**（不碰倉庫內容）：
 >
 > ```bash
@@ -110,6 +138,33 @@
 >
 > 要整個工作樹的話，另一條是在 WSL（ext4）裡 clone ——
 > Linux 檔案系統允許 `*` 與 `?`。但那樣就不是 NTFS 上的原生工作樹了。
+
+> ---
+>
+> ## ✅ 正解（取代上面那段）
+>
+> **擁有者 2026-12-08 裁定：改名，並明示解除 LAW-2 NO_DELETE，兩個倉庫都改，
+> 連載體分支 `transport/to-source/mrl-commerce-layer` 也跟著改。**
+> 那兩個檔以 `git mv` 改名、內容位元組不變：
+>
+> | 舊名 | 新名 |
+> |---|---|
+> | `.github/instructions/*.instructions.md` | `.github/instructions/all.instructions.md` |
+> | `以下檔案的副本： …Google 的?是，… 2.heic` | 同名，那一個 `?` → `_` |
+>
+> 1. **改名合併之後**：DL580 上 `git clone` 直接可用，不需要任何繞法。
+>    這一點由 `mrl-dl580-tools-ci.yml` 的 `windows-clone-probe` 這一格
+>    在真的 Windows runner 上量出來，不是推論。
+> 2. **改名合併之前**：走第三節的**路線 A**（跨 fork 直接開 PR），
+>    它**完全不需要 clone**，所以不受這個問題影響。
+> 3. **誠實標註 —— 改名解決不了的部分**：歷史不改寫（append_only），
+>    所以 `git checkout` 任何**改名前的 commit** 在 Windows 上**仍然失敗**。
+>    實測：`26e4154` 的 tree 裡那兩個壞檔名**都還在**
+>    （`git ls-tree -r --name-only 26e4154 | grep -cE 'instructions/\*|heic'` → `2`）。
+>    這就是擁有者裁定「連載體分支也跟著改」的原因 —— 在 `26e4154` **之上追加**
+>    一個改名 commit（不改寫 `26e4154` 本身），那條分支的 head 才簽得出來。
+>
+> ---
 
 ## 三、兩條可以收尾的路
 

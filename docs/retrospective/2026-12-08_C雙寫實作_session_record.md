@@ -267,3 +267,75 @@ test_本平台選到的後端可以實際上鎖與解鎖 PASSED
    第 3 點那個假驗證是因為我把干擾變數留在指令裡。
 4. **倉庫層級的問題不是我能自己解的。** 那兩個檔名要改是擁有者的決定；
    我能做的是查清楚、量出來、寫進指引、提供繞法，然後問。
+
+---
+
+## 追加四：PR #32 的三個機器審查發現，與擁有者的改名裁定（2026-12-08 第三輪）
+
+### 進來時的事實
+
+- PR #31 由**擁有者本人**合併（merge `e0e1a93`）。
+- PR #20 由**擁有者本人**（`dofaromg`，04:36）**關閉並留結案說明** ——
+  這推翻了同一天早先「維持 open 不動」那項裁定。是擁有者自己動的手，
+  我不重開、不留言。
+- PR #32 head `d94efe3`，CI **17/17 全綠**（含 `tools/dl580 (windows-latest)`）。
+
+### 三個發現，三個都成立，三個都在本 PR 自己新增的檔案裡
+
+| 發現 | 我的實測 |
+|---|---|
+| CodeQL `missing-workflow-permissions` ×2（alert 31/32） | `mrl-dl580-tools-ci.yml` 共 140 行，**頂層與兩個 job 都沒有 `permissions:`** |
+| Codex P2：`filename_sha256` 砸在不存在的帳本 | 把 `HEAD` 版模組與工作樹版並排實跑：<br>`修好之前 (HEAD) -> RAISED FileNotFoundError`<br>`修好之後 (工作樹) -> metering.jsonl@e3b0c44298fc1c14` |
+| Codex P2：DL580 指引教的是已證明失敗的繞法 | 指引第 103–107 行就是 sparse-checkout 那段，而同一天我自己寫進 workflow 註解的實測紀錄說它失敗 —— **是我自己留下的矛盾** |
+
+第三條最該記：**我在同一個 session 裡，一邊量出 sparse-checkout 行不通，
+一邊讓指引繼續叫擁有者去跑它。** 量過不等於改過；量到的事實要回頭掃一遍
+所有引用它的文件。
+
+### 改法
+
+1. **permissions**：頂層 + `prep` + `platform` 各一份 `contents: read`（純新增）。
+   YAML 實測可解析，三處都讀到。
+2. **`filename_sha256`**：檔案不存在時當成**空內容**（`sha256(b"")[:16]`
+   = `e3b0c44298fc1c14`），不拋例外。理由：這個 id 是在呼叫生產端寫入**之前**算的，
+   而生產端寫入路徑本來就明文容許帳本不存在。
+   **這沒有修好它的 idempotency** —— 那個代價原封不動，而且多一項測試
+   (`test_首寫之後_filename_sha256的id就變了_idempotency仍然不成立`) 繼續把它釘住。
+   新增 6 項測試：三種 strategy 對不存在帳本各一項首寫整合測試
+   （`metering=` 注入假生產端、`conn=None`，不需要 PostgreSQL 也不需要源頭倉庫）。
+   Codex 指出「新增的三個 strategy 測試都預先建好帳本，所以漏掉首寫」，這點成立。
+3. **指引**：原文一字不刪（append_only），在上方加 ❌ 區塊逐字引用 CI 實測、
+   說明 `git clone --no-checkout` 只是把 checkout 延後不是跳過，
+   下方寫 ✅ 正解（改名後直接 clone／改名前走路線 A／以及改名**解決不了**
+   `git checkout` 改名前 commit 這件事）。
+
+### 擁有者這一輪的裁定
+
+| 題目 | 裁定 |
+|---|---|
+| 兩個 Windows 禁用字元檔名 | **改名，明示解除 LAW-2 NO_DELETE** |
+| 正本端 | **開一個綁正本的子 session 去改** |
+| 載體分支的壞檔名 | **兩邊改名，連載體分支也跟著改** |
+| PR #32 | **補完後直接合** |
+
+改名前我把影響面全部量過才問第二次（838 個追蹤檔、壞的就 2 個；全樹文字引用 0 筆；
+兩個 merkle 清單都沒收錄這兩個路徑；7 個 open PR 都沒碰它們；
+`.instructions.md` 沒有 `applyTo` front matter，檔名的 `*` 不是 glob 機制）。
+擁有者第一次的回答是「我想先清楚知道這個流程會影響哪些後續」——
+**那不是確認**，所以我沒有動手，先把影響面寫出來，其中最重要的一條是
+`26e4154` 的 tree 裡壞檔名都還在（實測 `grep -cE` → `2`），
+所以只改 main 不能讓那條分支在 Windows 上簽出來。擁有者看完才裁定連載體分支一起改。
+
+### 本輪驗證輸出
+
+```
+flake8 E9,F63,F7,F82      → 0
+flake8 complexity 10 / 88 → 0
+pytest tools/dl580/tests/ → 60 passed（上一輪 54，新增 6）
+git diff --diff-filter=D  → 無輸出（0 刪檔）
+YAML permissions          → 頂層 {'contents': 'read'}、prep、platform 各一份
+```
+
+容器內的 PostgreSQL 16.15 在 worker 重啟時被殺掉（log 停在 checkpoint 中途、
+沒有 shutdown 紀錄），以 `pg_ctl` 在**同一個 data dir** 上重啟，沒有 DROP 任何東西。
+**沙盒與 Windows CI runner 的結果都不是 DL580 實機結果。**
