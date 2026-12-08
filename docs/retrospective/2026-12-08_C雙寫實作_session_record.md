@@ -339,3 +339,77 @@ YAML permissions          → 頂層 {'contents': 'read'}、prep、platform 各�
 容器內的 PostgreSQL 16.15 在 worker 重啟時被殺掉（log 停在 checkpoint 中途、
 沒有 shutdown 紀錄），以 `pg_ctl` 在**同一個 data dir** 上重啟，沒有 DROP 任何東西。
 **沙盒與 Windows CI runner 的結果都不是 DL580 實機結果。**
+
+---
+
+## 追加五：改名落地與 Windows 實測（2026-12-08 第三輪下半）
+
+### 做了什麼
+
+| 項目 | 結果 |
+|---|---|
+| PR #32（三件補完） | CI **16/16 綠** → 合併，merge commit `4596d10e299a03a01dc9ac36c6bec78aa802825e` |
+| PR #33（投影端改名 + `windows-clone-probe`） | head `69efe51`，CI **18/18 綠** |
+| 載體分支 `transport/to-source/mrl-commerce-layer` | `26e4154` → **`859b1a0`**（fast-forward 追加，不 force） |
+| 正本端 | 子 session `session_019xu5EzYDBKbwHWAsFYAXcV` 另開 PR |
+
+### 改名的實測數字（只從輸出抄）
+
+```
+改名前：tracked 840  invalid 2
+改名後：tracked 840  invalid 0
+blob sha 改名前後相同：
+  0767b311959605230afae39b2f365d0713f769af（9 bytes）
+  77352a8fc9ce7bb2141f4f47bfbbaa0af69eefe9（196,226 bytes）
+git 識別：兩個都是 R100（100% 相似）
+載體分支：960 檔，invalid 2 → 0；新 commit 的 parent 就是 26e4154，
+         merge-base --is-ancestor 26e4154 HEAD → ANCESTOR_YES
+```
+
+### 真 Windows runner 的實測（這是本輪最重要的一塊證據）
+
+`git version 2.56.1.windows.1`：
+
+```
+改名後的樹   → checkout 成功 ... tracked: 840  invalid: 0
+對照組 main  → error: invalid path '.github/instructions/*.instructions.md'
+               error: invalid path '以下檔案的副本： …Google 的?是，… 2.heic'
+               exit 1
+```
+
+對照組那兩行是 **Windows 版 git 自己把兩個檔名都指名出來**。
+至此「改名解決了 DL580 的 clone」不再是推論。
+
+### Codex 在 PR #33 抓到我新寫的守門 job 有洞 —— 成立，已修
+
+我的 `windows-clone-probe` 原本用 `github.head_ref` 當 fetch 的 ref，而 `origin`
+指向 base repo。**fork PR 的 head_ref 是 fork 裡的分支名**，所以：抓不到會紅（吵但安全），
+而 base 上剛好有同名分支時會**靜默驗到別的程式碼** —— 一個守門 job 綠著卻什麼都沒守到，
+比沒有守門更糟。
+
+改法：`pull_request` 事件改抓 `refs/pull/<N>/head`（它存在於 base repo，連 fork PR
+都指得到 PR 的 head commit），**再加一道 head sha 斷言** —— 取到的 commit 必須等於
+`github.event.pull_request.head.sha`，不等就大聲失敗。這一條讓「靜默驗到別的樹」
+從「不太可能」變成「不可能」。
+
+本機先實測 `refs/pull/33/head` 真的指得到：
+
+```
+refs/pull/33/head -> 69efe516f9ae01ac8eec2dea5e0f25135455fec5
+PR #33 head       -> 69efe516f9ae01ac8eec2dea5e0f25135455fec5
+```
+
+### 一個我該記住的教訓
+
+這一輪我自己**新寫**的守門程式帶著洞被機器審查抓到。守門用的斷言要先問一句
+「這個斷言會不會在錯的對象上成立？」—— 我當時只想「同 repo PR 跑得起來」，
+沒想 fork PR。本機先驗過「改名後 0 / 改名前 2」證明斷言不是恆真，
+但**沒驗過它會不會驗到別的樹**，那是兩個不同的問題。
+
+### 一個紀錄更正
+
+我先前把投影 `feat/mrl-commerce-layer` 記成 `59828c2`，本輪實查是 `1d41275`。
+不是本輪動的 —— 那是 2026-12-06 一次「把 main 併入」的 merge，`59828c2` 仍是祖先
+（`--is-ancestor` → YES），沒有掉東西。我記的值只是過期了。
+
+**沙盒與 Windows CI runner 的結果都不是 DL580 實機結果。**

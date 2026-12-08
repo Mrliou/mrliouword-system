@@ -154,7 +154,22 @@
 >
 > 1. **改名合併之後**：DL580 上 `git clone` 直接可用，不需要任何繞法。
 >    這一點由 `mrl-dl580-tools-ci.yml` 的 `windows-clone-probe` 這一格
->    在真的 Windows runner 上量出來，不是推論。
+>    在真的 Windows runner 上量出來，不是推論。**實測輸出**（PR #33，
+>    runner 上 `git version 2.56.1.windows.1`）：
+>
+>    ```
+>    改名後的樹：
+>      checkout 成功 —— 這個樹在 Windows 上簽得出來
+>      tracked: 840  invalid: 0
+>
+>    對照組（改名前的 main，同一個 runner、同一個 git）：
+>      error: invalid path '.github/instructions/*.instructions.md'
+>      error: invalid path '以下檔案的副本： …Google 的?是，… 2.heic'
+>      對照組：main 的樹在 Windows 上簽不出來，exit 1（改名還沒進 main）
+>    ```
+>
+>    對照組那兩行是 Windows 版 git 自己把兩個檔名都指名出來 ——
+>    這就是為什麼 DL580 上非改名不可。
 > 2. **改名合併之前**：走第三節的**路線 A**（跨 fork 直接開 PR），
 >    它**完全不需要 clone**，所以不受這個問題影響。
 > 3. **誠實標註 —— 改名解決不了的部分**：歷史不改寫（append_only），

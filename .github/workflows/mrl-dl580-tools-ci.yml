@@ -181,15 +181,35 @@ jobs:
       - name: Checkout this commit's tree with real Windows git
         shell: bash
         env:
-          # push 事件用 ref_name；pull_request 事件用 head_ref（來源分支名）
-          PROBE_REF: ${{ github.head_ref || github.ref_name }}
+          # fork PR 的 head_ref 是**fork 裡**的分支名，而 origin 指向 base repo
+          # → `git fetch origin "$head_ref"` 會抓不到，或更糟：base 上剛好有同名分支時
+          # 靜默地驗到別的程式碼，讓這個守門 job 綠著卻什麼都沒守到。
+          # refs/pull/<N>/head 存在於 **base repo**，連 fork PR 都指得到 PR 的 head commit。
+          # （Codex 在 PR #33 指出，2026-12-08 修正。）
+          PROBE_PR: ${{ github.event.pull_request.number }}
+          PROBE_BRANCH: ${{ github.ref_name }}
+          # 再加一道保險：取到的 commit 必須就是這個事件的 head，否則大聲失敗。
+          # 這一條讓「靜默驗到別的樹」變成不可能，不只是不太可能。
+          PROBE_EXPECT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          echo "probing ref: $PROBE_REF"
+          if [ -n "${PROBE_PR:-}" ]; then
+            ref="refs/pull/${PROBE_PR}/head"
+          else
+            ref="$PROBE_BRANCH"
+          fi
+          echo "probing ref: $ref   (expect head $PROBE_EXPECT)"
           git init -q probe
           cd probe
           git remote add origin "https://github.com/${{ github.repository }}.git"
-          git -c protocol.version=2 fetch -q --depth 1 origin "$PROBE_REF"
+          git -c protocol.version=2 fetch -q --depth 1 origin "$ref"
+          got="$(git rev-parse FETCH_HEAD)"
+          if [ "$got" != "$PROBE_EXPECT" ]; then
+            echo "取到的不是這個事件的 head：got=$got expect=$PROBE_EXPECT"
+            echo "這個 job 拒絕對別的樹做斷言 —— 綠燈必須代表驗過正確的 commit。"
+            exit 1
+          fi
+          echo "取到的 commit 與事件 head 相符：$got"
           # 這一步就是要量的：Windows git 建立 index 項目時會不會拒絕
           git checkout -q FETCH_HEAD
           echo "checkout 成功 —— 這個樹在 Windows 上簽得出來"
