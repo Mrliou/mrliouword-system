@@ -89,6 +89,19 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
 
+    env:
+      # 2026-12-08 實測：windows-latest 上 Python 的標準輸出預設是 cp1252，
+      # 而**本專案的測試函式與測試檔名是中文**，純 print() 一列印就
+      #   UnicodeEncodeError: 'charmap' codec can't encode characters...
+      # （實測更正：**pytest 自己沒有炸** —— 它有自己的 terminal writer；
+      #   炸的是本 workflow 的 "Show what we got" 那個純 print 步驟。）
+      # 兩個變數都設；真正決定 stdio 編碼的是 PYTHONIOENCODING
+      # （它的優先權高於 PYTHONUTF8，已在本機實測確認）。
+      # **這一條對 DL580 同樣值得做**：那台是 win32，中文 Windows 的預設
+      # 代碼頁通常是 cp950，任何直接 print 中文的程式都會踩到。
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
+
     steps:
       - name: Download tools/dl580
         uses: actions/download-artifact@v4

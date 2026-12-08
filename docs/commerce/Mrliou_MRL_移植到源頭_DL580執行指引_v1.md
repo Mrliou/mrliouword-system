@@ -209,6 +209,24 @@ git push -u origin mrl/commerce-layer-to-source
 
 ---
 
+> ### ⚠️ 2026-12-08 實測：DL580 上跑 Python 前先設 `PYTHONIOENCODING=utf-8`
+>
+> Windows 的 Python 標準輸出用系統代碼頁（CI 的 windows-latest 上是 cp1252，
+> 中文 Windows 通常是 cp950）。本專案的測試函式與測試檔名**是中文**，
+> 任何直接 `print()` 中文的地方都會
+> `UnicodeEncodeError: 'charmap' codec can't encode characters`。
+>
+> ```cmd
+> set PYTHONIOENCODING=utf-8
+> set PYTHONUTF8=1
+> ```
+>
+> 真正決定 stdio 編碼的是 **`PYTHONIOENCODING`**（優先權高於 `PYTHONUTF8`，已實測）。
+>
+> **實測更正**：`pytest` 本身在 cp1252 下**不會炸**（它有自己的 terminal writer，
+> 38 passed 照跑）。會炸的是直接 `print()` 中文的程式。
+> 這一條是「先設好免得踩到」，不是「不設就跑不了測試」。
+
 ## 七、推送前要在 DL580 上重跑的驗證
 
 ```bash
