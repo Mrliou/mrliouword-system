@@ -50,7 +50,9 @@ def test_filename的代價_不同目錄同名檔會撞(tmp_path):
     for path in (a, b):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"")
-    assert dw.Mrliou_MRL_ledger_id(a, "filename") == dw.Mrliou_MRL_ledger_id(b, "filename")
+    assert dw.Mrliou_MRL_ledger_id(a, "filename") == dw.Mrliou_MRL_ledger_id(
+        b, "filename"
+    )
 
 
 # ---------------------------------------------------------------------------

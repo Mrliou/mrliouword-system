@@ -44,7 +44,31 @@ jobs:
         os: [ubuntu-latest, windows-latest]
 
     steps:
-      - uses: actions/checkout@v3
+      # 為什麼不是整個倉庫 checkout（2026-12-08 實測）：
+      #   windows-latest 的第一次執行在 checkout 就掛了，
+      #   error: invalid path '.github/instructions/*.instructions.md'
+      #   倉庫裡有兩個檔名含 Windows 禁止字元的檔（實測，投影與源頭 main 都有）：
+      #     .github/instructions/*.instructions.md          （含 *）
+      #     以下檔案的副本：…的?是…2.heic（倉庫根目錄）     （含 ?）
+      #   Windows 檔案系統建不出這種名字，所以**整個倉庫在 Windows 上 clone 不下來**。
+      #   這是既有的倉庫問題，不是本 PR 造成的 —— 要不要改那兩個檔名是擁有者的決定
+      #   （改名在 git 眼裡是刪除＋新增，碰到 LAW-2 NO_DELETE），我不自行動手。
+      #
+      # 繞法：只簽出 tools/dl580，就不會碰到那兩個路徑。
+      #   必須用 **non-cone** 模式：cone 模式會連倉庫根目錄的檔案一起簽出，
+      #   而那個 .heic 就在根目錄 —— cone 模式擋不掉它。
+      - uses: actions/checkout@v4
+        with:
+          #   /.flake8 也要簽出：倉庫根目錄那份設定有 extend-ignore = E501，
+          #   不簽出的話 lint 會用 flake8 預設值，跟倉庫本身的意圖不一致。
+          #   （不過 tools/dl580 的程式即使沒有那份設定也是 0 —— 已實測。）
+          #   **pytest.ini 刻意不簽出**：它有 asyncio_mode = auto，
+          #   簽出了就會要求 pytest-asyncio，而這一支只需要 pytest。
+          #   明確給 pytest 路徑會蓋掉 testpaths，所以不簽它沒有副作用。
+          sparse-checkout: |
+            /.flake8
+            /tools/dl580/
+          sparse-checkout-cone-mode: false
 
       - name: Set up Python
         uses: actions/setup-python@v4

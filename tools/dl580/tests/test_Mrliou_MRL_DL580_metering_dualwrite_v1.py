@@ -31,7 +31,11 @@ SOCKDIR = os.environ.get("MRL_DUALWRITE_TEST_SOCKDIR")
 PORT = os.environ.get("MRL_DUALWRITE_TEST_PORT", "55432")
 USER = os.environ.get("MRL_DUALWRITE_TEST_USER", "mrl")
 DBNAME = os.environ.get("MRL_DUALWRITE_TEST_DB", "mrl_dualwrite_test")
-DDL = Path(__file__).resolve().parents[1] / "sql" / "Mrliou_MRL_SystemB_metering_ledger_v1.sql"
+DDL = (
+    Path(__file__).resolve().parents[1]
+    / "sql"
+    / "Mrliou_MRL_SystemB_metering_ledger_v1.sql"
+)
 
 pytestmark = pytest.mark.skipif(
     not SOCKDIR, reason="沒有設 MRL_DUALWRITE_TEST_SOCKDIR，跳過（不假裝通過）"

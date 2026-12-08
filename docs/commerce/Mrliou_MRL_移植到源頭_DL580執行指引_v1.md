@@ -69,6 +69,48 @@
 
 ---
 
+> ## ⚠️ 2026-12-08 實測：**下面那個 `git clone` 在 DL580 上會失敗**
+>
+> 不是權限問題，是檔名問題。兩個倉庫都有 **2 個檔名含 Windows 禁止字元**的檔
+> （`git ls-files -z` 逐位元組掃出來的，不是推測）：
+>
+> | 路徑 | 問題字元 |
+> |---|---|
+> | `.github/instructions/*.instructions.md` | `*` |
+> | 倉庫根目錄的 `以下檔案的副本：…的?是…2.heic` | `?` |
+>
+> | 倉庫 | 追蹤檔數 | 不合法 |
+> |---|---|---|
+> | 投影 `Mrliou/mrliouword-system` | 840 | **2** |
+> | 源頭 `dofaromg/mrliouword-system` main | 969 | **2**（同樣那兩個） |
+>
+> Windows 檔案系統建不出這種名字，所以 `git checkout` 會停在
+> `error: invalid path '.github/instructions/*.instructions.md'`、exit 128，
+> **整個工作樹簽不下來**。而第四節實測 DL580 的 platform 是 `win32`。
+>
+> **這是怎麼發現的**：2026-12-08 新增的
+> `.github/workflows/mrl-dl580-tools-ci.yml` 有一格 `windows-latest`，
+> 它第一次執行就在 checkout 掛掉 —— 也就是說，這個問題本來會等到擁有者
+> 真的在 DL580 上敲 `git clone` 才爆出來。
+>
+> **要不要改那兩個檔名是擁有者的決定，我沒有自行動手** ——
+> 改名在 git 眼裡是刪除＋新增，碰到 LAW-2 NO_DELETE。
+>
+> **在擁有者裁定之前，DL580 上可用的繞法**（不碰倉庫內容）：
+>
+> ```bash
+> # 只簽出需要的部分，跳過那兩個路徑（non-cone 模式；
+> # cone 模式會連倉庫根目錄的檔一起簽出，而那個 .heic 就在根目錄）
+> git clone --no-checkout https://github.com/dofaromg/mrliouword-system.git
+> cd mrliouword-system
+> git sparse-checkout init --no-cone
+> git sparse-checkout set '/*' '!/.github/instructions/' '!/以下檔案的副本：*'
+> git checkout main
+> ```
+>
+> 要整個工作樹的話，另一條是在 WSL（ext4）裡 clone ——
+> Linux 檔案系統允許 `*` 與 `?`。但那樣就不是 NTFS 上的原生工作樹了。
+
 ## 三、兩條可以收尾的路
 
 ### 路線 A（建議，最省事）：跨 fork 直接開 PR，不需再推任何東西
