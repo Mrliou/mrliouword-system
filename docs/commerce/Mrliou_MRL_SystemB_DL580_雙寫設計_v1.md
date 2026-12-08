@@ -349,6 +349,95 @@ Windows 換行那一類問題**在 Linux 上也能實跑重現** —— 直接�
 > 假 msvcrt 證明的是**我這條分支的控制流對**，**不是** msvcrt 本身的行為。
 > 真正的 msvcrt 由 Windows runner 執行。這兩件事不混為一談。
 
+### 十-4b ✅ msvcrt 終於有真實執行證據了（2026-12-08，windows-latest）
+
+第九節寫「msvcrt 的鎖在本容器無法執行，沒有被任何測試實跑過」，
+那個洞到這一刻補起來了。**CI 的 windows-latest 那一格印出來的**：
+
+```
+platform = win32
+os.linesep = '\r\n'
+fcntl = None
+msvcrt = <module 'msvcrt' (built-in)>
+```
+
+`fcntl = None` + `msvcrt = <module ...>` → 模組**真的走了 msvcrt 那條路**。
+而那一格上：
+
+```
+test_本平台選到的後端可以實際上鎖與解鎖 PASSED
+```
+
+→ **真正的 `msvcrt.locking` 在真正的 Windows 上鎖得起來也放得開。**
+
+`os.linesep = '\r\n'` 那一格上，P2 的那組端到端測試也全過：
+
+```
+test_本平台文字模式的換行寬度是實測的不是假設的 PASSED
+test_真實文字模式寫入_位置精確_無分隔符 PASSED
+test_真實文字模式寫入_位置精確_檔尾缺換行要補分隔符 PASSED
+test_真實文字模式連寫三筆_每一筆的位置都對得上 PASSED
+test_真實文字模式寫入_對帳器掃出來的與雙寫端算的一致 PASSED
+```
+
+總計 **38 passed、16 skipped**（skip 的是需要 PostgreSQL 的那些，原因有印出來）。
+
+**仍然要講清楚**：windows-latest 綠 **不等於 DL580 實機綠**。
+它證明的是「在 Windows 上成立」。DL580 還有自己的問題（見十-5）。
+
+### 十-5 走到這裡才發現的三件事（都不是原本計畫裡的）
+
+Windows 那一格前後紅了三次，每一次都挖出一個真的問題：
+
+**1. 這兩個倉庫在 Windows 上 `git clone` 根本失敗**（最嚴重）
+
+```
+error: invalid path '.github/instructions/*.instructions.md'
+exit code 128
+```
+
+`git ls-files -z` 逐位元組掃出 **2 個檔名含 Windows 禁止字元**的檔：
+
+| 路徑 | 問題字元 |
+|---|---|
+| `.github/instructions/*.instructions.md` | `*` |
+| 倉庫根目錄的 `以下檔案的副本：…的?是…2.heic` | `?` |
+
+投影 840 檔中 2 個、源頭 main 969 檔中**同樣那 2 個**。
+→ **擁有者在 DL580 上拿不到這個倉庫。** 我寫在 DL580 執行指引裡的
+那個 `git clone` 本來就跑不起來，而這件事本來會等到他真的敲下去才爆。
+
+**我第一次的繞法（sparse-checkout）是錯的**：log 顯示 sparse 已經設定好了
+（`core.sparseCheckout true`、sparse-checkout 檔已寫），`git checkout` 還是同一個錯
+→ **Windows 版 git 在建立 index 項目時就拒絕這個路徑**，不是等到要建檔案才拒絕。
+最後改成「Linux 那格 checkout 後把檔案當 artifact 傳給 Windows 那格，
+Windows 上一行 git 都不跑」才通。
+
+**要不要改那兩個檔名是擁有者的決定**，我沒有自行動手 ——
+改名在 git 眼裡是刪除＋新增，碰到 LAW-2 NO_DELETE。
+CI 的繞法只讓 CI 能跑，**沒有解決 DL580 的問題**。
+
+**2. Windows 的 Python 標準輸出是系統代碼頁，中文會炸**
+
+```
+UnicodeEncodeError: 'charmap' codec can't encode characters in position 227-230
+```
+
+本專案的測試函式與測試檔名**是中文**。修法是 `PYTHONIOENCODING=utf-8`。
+**實測更正兩點**：真正決定 stdio 編碼的是 `PYTHONIOENCODING`
+（優先權高於 `PYTHONUTF8`，我第一次驗證時搞錯了，把自己強制回 cp1252）；
+而且 **pytest 自己沒有炸**（它有自己的 terminal writer，38 passed 照跑），
+炸的只有純 `print()`。DL580 是中文 Windows（代碼頁通常 cp950），同一個坑。
+
+**3. sparse checkout 下倉庫根目錄的 `.flake8` 不會被簽出**
+
+那份設定有 `extend-ignore = E501`，少了它 lint 會用預設值而紅。
+處理方式是把 `.flake8` 一起帶進 artifact，**同時**把兩行超過 88 字元的行縮短
+（這樣沒有設定檔也是 0）。`pytest.ini` 刻意不帶 —— 它有 `asyncio_mode = auto`，
+帶了就會要求 `pytest-asyncio`。
+
+---
+
 ### 十-4 實跑驗證
 
 | 項目 | 輸出 |
