@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -193,3 +194,185 @@ def test_兩個鎖後端都沒有_大聲失敗而不是硬寫(tmp_path, monkeypa
         with dw._Mrliou_MRL_ledger_lock(ledger):
             pass
     assert "無法取得帳本鎖" in str(err.value)
+
+
+# ---------------------------------------------------------------------------
+# A. 用假 msvcrt 跑完 Windows 那條分支的控制流
+#
+# **誠實標註**：stub 證明的是「我這條分支的控制流對」，
+# **不是** msvcrt 本身的行為。真正的 msvcrt 由 CI 的 windows-latest runner 執行
+# （.github/workflows/mrl-dl580-tools-ci.yml）。
+# ---------------------------------------------------------------------------
+
+class _FakeMsvcrt:
+    """照 msvcrt 的文件語意做的最小替身。
+
+    LK_NBLCK 非阻塞：拿不到鎖就丟 OSError（真的 msvcrt 就是這樣）。
+    fail_times 控制「前幾次拿不到」，用來驗重試。
+    """
+
+    LK_NBLCK = 1
+    LK_UNLCK = 0
+
+    def __init__(self, fail_times: int = 0):
+        self.fail_times = fail_times
+        self.calls: list = []
+        self.locked = False
+
+    def locking(self, fd, mode, nbytes):
+        self.calls.append((mode, nbytes, os.lseek(fd, 0, os.SEEK_CUR)))
+        if mode == self.LK_UNLCK:
+            self.locked = False
+            return
+        if self.fail_times > 0:
+            self.fail_times -= 1
+            raise OSError(36, "Resource deadlock avoided")
+        self.locked = True
+
+
+def test_假msvcrt_先失敗幾次會重試然後成功(tmp_path, monkeypatch):
+    fake = _FakeMsvcrt(fail_times=3)
+    monkeypatch.setattr(dw, "fcntl", None)
+    monkeypatch.setattr(dw, "msvcrt", fake)
+    monkeypatch.setattr(dw, "WINDOWS_LOCK_RETRY_SECONDS", 0.0)
+    ledger = tmp_path / "m.jsonl"
+    ledger.write_bytes(b"")
+    with dw._Mrliou_MRL_ledger_lock(ledger):
+        assert fake.locked is True
+    assert fake.locked is False, "離開 context 要解鎖"
+    lock_modes = [c[0] for c in fake.calls]
+    assert lock_modes.count(_FakeMsvcrt.LK_NBLCK) == 4, "3 次失敗 + 1 次成功"
+    assert lock_modes[-1] == _FakeMsvcrt.LK_UNLCK
+
+
+def test_假msvcrt_每次都鎖在位移0的1個位元組(tmp_path, monkeypatch):
+    """msvcrt.locking 鎖的是「從目前檔案位置起 n 個位元組」，所以每次都要先 seek 0。"""
+    fake = _FakeMsvcrt()
+    monkeypatch.setattr(dw, "fcntl", None)
+    monkeypatch.setattr(dw, "msvcrt", fake)
+    ledger = tmp_path / "m.jsonl"
+    ledger.write_bytes(b"")
+    with dw._Mrliou_MRL_ledger_lock(ledger):
+        pass
+    for mode, nbytes, pos in fake.calls:
+        assert nbytes == 1, f"應該只鎖 1 個位元組，拿到 {nbytes}"
+        assert pos == 0, f"鎖之前應該 seek 到 0，拿到 {pos}"
+
+
+def test_假msvcrt_一直鎖不到會超時並說清楚jsonl還沒寫(tmp_path, monkeypatch):
+    fake = _FakeMsvcrt(fail_times=10**9)
+    monkeypatch.setattr(dw, "fcntl", None)
+    monkeypatch.setattr(dw, "msvcrt", fake)
+    monkeypatch.setattr(dw, "WINDOWS_LOCK_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(dw, "WINDOWS_LOCK_RETRY_SECONDS", 0.0)
+    ledger = tmp_path / "m.jsonl"
+    ledger.write_bytes(b"")
+    with pytest.raises(dw.MrliouMRLDualWriteError) as err:
+        with dw._Mrliou_MRL_ledger_lock(ledger):
+            pass
+    message = str(err.value)
+    assert "等不到帳本鎖" in message
+    # 這句很重要：超時發生在呼叫生產端**之前**，所以 .jsonl 真的還沒被寫
+    assert "還沒有寫進 .jsonl" in message
+
+
+# ---------------------------------------------------------------------------
+# B. 用本平台**真實**的文字模式換行跑完整條路
+#
+# 這一組刻意不寫死換行是幾個位元組 —— 讓平台自己決定。
+# 在 CI 的 windows-latest 上它就是 CRLF 的端到端驗證。
+# ---------------------------------------------------------------------------
+
+def _Mrliou_MRL_needs_newline_separator(path: Path) -> bool:
+    """與生產端 Mrliou_MRL_Metering_v1 的同名私有函式同語意。"""
+    if not path.exists() or path.stat().st_size == 0:
+        return False
+    with path.open("rb") as handle:
+        handle.seek(-1, os.SEEK_END)
+        return handle.read(1) not in (b"\n",)
+
+
+def _mimic_production_append(path: Path, record_text: str) -> int:
+    """逐字模仿生產端 Mrliou_MRL_record_usage 的寫法，回傳寫之前的檔案大小。
+
+    關鍵是 `path.open("a", encoding="utf-8")` —— **文字模式、預設 newline**。
+    Windows 上 Python 會把 "\\n" 譯成 os.linesep；這裡刻意不干涉它。
+    """
+    size_before = path.stat().st_size if path.exists() else 0
+    needs_separator = _Mrliou_MRL_needs_newline_separator(path)
+    with path.open("a", encoding="utf-8") as handle:
+        if needs_separator:
+            handle.write("\n")
+        handle.write(record_text + "\n")
+    return size_before
+
+
+def test_本平台文字模式的換行寬度是實測的不是假設的(tmp_path):
+    """把 P2 的前提變成看得見的事實：這個平台的文字模式換行是幾個位元組。"""
+    probe = tmp_path / "probe.txt"
+    with probe.open("a", encoding="utf-8") as handle:
+        handle.write("x\n")
+    newline_width = probe.stat().st_size - 1
+    assert newline_width == len(os.linesep.encode("utf-8")), (
+        f"本平台文字模式換行 {newline_width} 位元組，"
+        f"os.linesep 是 {os.linesep!r}（{len(os.linesep.encode())} 位元組）"
+    )
+    assert newline_width in (1, 2), f"沒見過的換行寬度：{newline_width}"
+
+
+def test_真實文字模式寫入_位置精確_無分隔符(tmp_path):
+    ledger = tmp_path / "m.jsonl"
+    ledger.write_bytes(b"")
+    text = '{"meter":"Mrliou_MRL_Metering_v1","qty":1}'
+    line_bytes = text.encode("utf-8")
+    size_before = _mimic_production_append(ledger, text)
+    position = dw.Mrliou_MRL_line_position(ledger, size_before, line_bytes)
+    with ledger.open("rb") as handle:
+        handle.seek(position - 1)
+        assert handle.read(len(line_bytes)) == line_bytes
+
+
+def test_真實文字模式寫入_位置精確_檔尾缺換行要補分隔符(tmp_path):
+    """這一條在 Windows 上同時吃到「分隔符 2 位元組 + 結尾換行 2 位元組」。"""
+    ledger = tmp_path / "m.jsonl"
+    ledger.write_bytes(b'{"old":1}')  # 檔尾刻意沒有換行
+    text = '{"meter":"Mrliou_MRL_Metering_v1","qty":2}'
+    line_bytes = text.encode("utf-8")
+    size_before = _mimic_production_append(ledger, text)
+    position = dw.Mrliou_MRL_line_position(ledger, size_before, line_bytes)
+    with ledger.open("rb") as handle:
+        handle.seek(position - 1)
+        assert handle.read(len(line_bytes)) == line_bytes
+
+
+def test_真實文字模式連寫三筆_每一筆的位置都對得上(tmp_path):
+    ledger = tmp_path / "m.jsonl"
+    ledger.write_bytes(b"")
+    positions = []
+    for i in range(3):
+        text = '{"meter":"Mrliou_MRL_Metering_v1","qty":%d}' % i
+        line_bytes = text.encode("utf-8")
+        size_before = _mimic_production_append(ledger, text)
+        positions.append(
+            (dw.Mrliou_MRL_line_position(ledger, size_before, line_bytes), line_bytes)
+        )
+    for position, line_bytes in positions:
+        with ledger.open("rb") as handle:
+            handle.seek(position - 1)
+            assert handle.read(len(line_bytes)) == line_bytes
+    assert len({p for p, _ in positions}) == 3, "三筆要有三個不同的位置"
+
+
+def test_真實文字模式寫入_對帳器掃出來的與雙寫端算的一致(tmp_path):
+    """端到端：同一個檔案，位置與位元組兩邊必須對得上（Windows 上就是 CRLF 的驗證）。"""
+    ledger = tmp_path / "m.jsonl"
+    ledger.write_bytes(b"")
+    expected = []
+    for i in range(3):
+        text = '{"meter":"Mrliou_MRL_Metering_v1","qty":%d}' % i
+        line_bytes = text.encode("utf-8")
+        size_before = _mimic_production_append(ledger, text)
+        expected.append(
+            (dw.Mrliou_MRL_line_position(ledger, size_before, line_bytes), line_bytes)
+        )
+    assert list(dw.Mrliou_MRL_scan_ledger(ledger)) == expected

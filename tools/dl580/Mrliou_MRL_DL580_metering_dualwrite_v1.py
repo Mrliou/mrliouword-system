@@ -95,6 +95,16 @@ PRODUCTION_ROOT_ENV = "MRL_SYSTEMB_REPO_ROOT"
 LOCK_SUFFIX = ".mrl-dualwrite.lock"
 DSN_ENV = "MRL_SYSTEMB_PG_DSN"
 
+#: source_ledger_id 的三種寫法。擁有者 2026-12-08 裁定「都做」，
+#: 所以三種都做成可選，而不是只挑一種。預設 "filename"。
+LEDGER_ID_STRATEGIES = ("filename", "relpath", "filename_sha256")
+#: 不給參數時從這個環境變數讀 strategy。
+LEDGER_ID_STRATEGY_ENV = "MRL_SYSTEMB_LEDGER_ID_STRATEGY"
+#: "relpath" 需要的帳本根目錄，可由這個環境變數給。
+LEDGER_ROOT_ENV = "MRL_SYSTEMB_LEDGER_ROOT"
+#: "filename_sha256" 取雜湊的前幾個十六進位字元。
+LEDGER_ID_HASH_CHARS = 16
+
 
 class MrliouMRLDualWriteError(RuntimeError):
     """雙寫層自己的錯誤。生產端的錯誤型別一律原樣往上拋，不包裝。"""
@@ -276,6 +286,76 @@ def _Mrliou_MRL_unlock_fd(fd: int) -> None:
         msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
 
 
+def Mrliou_MRL_ledger_id(
+    ledger_path: Any,
+    strategy: Optional[str] = None,
+    *,
+    ledger_root: Optional[Any] = None,
+) -> str:
+    """算出這一本帳在 Postgres 的 `source_ledger_id`。
+
+    擁有者 2026-12-08 裁定「都做」→ 三種寫法都在這裡，由 strategy 挑。
+    挑選順序：參數 > 環境變數 MRL_SYSTEMB_LEDGER_ID_STRATEGY > "filename"。
+
+    這個欄位是匯入 idempotency 鍵的一半
+    （schema 的 UNIQUE (source_ledger_id, source_line_no)），
+    所以**同一本帳每次都要給同一個值**，否則對帳器會把整本帳重新插一遍。
+    三種寫法在這件事上的代價不一樣，以下逐條寫清楚，不藏：
+
+    "filename"（預設）
+        `path.name`，例如 "metering.jsonl"。
+        穩定、可讀、同一檔案每次同值。
+        **代價**：不同目錄下的同名帳本檔會被當成同一本帳。
+
+    "relpath"
+        相對 `ledger_root` 的 POSIX 路徑，例如 "dl580/metering.jsonl"。
+        不同目錄的同名檔不會互撞。
+        **代價**：帳本根目錄搬家時值會變，idempotency 斷掉
+        （舊列留著，新列用新 id 再插一次 —— append-only，不會覆蓋，但會重複）。
+        缺 `ledger_root`、或檔案不在它底下 → **拋例外，不默默退回檔名**。
+
+    "filename_sha256"
+        `f"{name}@{sha256(整個檔案位元組)[:16]}"`。
+        **強烈警告**：帳本是 append-only，所以**每寫一筆，整檔雜湊就變**
+        → 這個 id 每寫一筆就不一樣 → 對帳器每跑一次都會用新的 id
+        把整本帳重新插一遍，**idempotency 完全不成立**。
+        我不建議用它；它在這裡只因為擁有者要求「三種都做」。
+        要用的話請清楚知道上面這個後果（有一項測試專門把它斷言出來）。
+    """
+    path = Path(ledger_path)
+    chosen = strategy or os.environ.get(LEDGER_ID_STRATEGY_ENV) or "filename"
+    if chosen not in LEDGER_ID_STRATEGIES:
+        raise MrliouMRLDualWriteError(
+            f"不認得的 source_ledger_id strategy：{chosen!r}。"
+            f"可用的是 {LEDGER_ID_STRATEGIES}。"
+        )
+
+    if chosen == "filename":
+        return path.name
+
+    if chosen == "relpath":
+        root = ledger_root or os.environ.get(LEDGER_ROOT_ENV)
+        if not root:
+            raise MrliouMRLDualWriteError(
+                'strategy "relpath" 需要帳本根目錄：請給 ledger_root 參數，'
+                f"或設環境變數 {LEDGER_ROOT_ENV}。"
+                "**不會默默退回檔名** —— 那會讓同一本帳在不同設定下拿到不同 id，"
+                "而這個欄位是匯入 idempotency 鍵的一半。"
+            )
+        try:
+            rel = path.resolve().relative_to(Path(root).resolve())
+        except ValueError:
+            raise MrliouMRLDualWriteError(
+                f"帳本檔不在給定的根目錄底下，算不出相對路徑："
+                f"ledger={path.resolve()} root={Path(root).resolve()}。"
+            ) from None
+        return rel.as_posix()
+
+    # filename_sha256
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    return f"{path.name}@{digest[:LEDGER_ID_HASH_CHARS]}"
+
+
 def Mrliou_MRL_serialize_record(record: Dict[str, Any]) -> bytes:
     """重建生產端寫出的那一串位元組（不含結尾換行）。
 
@@ -454,6 +534,8 @@ def Mrliou_MRL_dualwrite_record_usage(
     *,
     conn: Any = None,
     source_ledger_id: Optional[str] = None,
+    ledger_id_strategy: Optional[str] = None,
+    ledger_root: Optional[Any] = None,
     strict: bool = False,
     metering: Any = None,
 ) -> Dict[str, Any]:
@@ -475,7 +557,9 @@ def Mrliou_MRL_dualwrite_record_usage(
     """
     mod = metering if metering is not None else Mrliou_MRL_load_production_metering()
     path = Path(ledger_path)
-    ledger_id = source_ledger_id or path.name
+    ledger_id = source_ledger_id or Mrliou_MRL_ledger_id(
+        path, ledger_id_strategy, ledger_root=ledger_root
+    )
 
     with _Mrliou_MRL_ledger_lock(path):
         size_before = path.stat().st_size if path.exists() else 0
@@ -551,6 +635,9 @@ def Mrliou_MRL_reconcile(
     conn: Any,
     ledger_path: Any,
     source_ledger_id: Optional[str] = None,
+    *,
+    ledger_id_strategy: Optional[str] = None,
+    ledger_root: Optional[Any] = None,
 ) -> Dict[str, int]:
     """掃 `.jsonl`，把 Postgres 缺的補上。可重複跑，idempotent。
 
@@ -561,7 +648,9 @@ def Mrliou_MRL_reconcile(
     回傳 {"scanned", "inserted", "already", "malformed"}。
     每一行各用一個 SAVEPOINT：一行壞掉不會把整批交易拖掉。
     """
-    ledger_id = source_ledger_id or Path(ledger_path).name
+    ledger_id = source_ledger_id or Mrliou_MRL_ledger_id(
+        ledger_path, ledger_id_strategy, ledger_root=ledger_root
+    )
     stats = {"scanned": 0, "inserted": 0, "already": 0, "malformed": 0}
 
     for line_no, line_bytes in Mrliou_MRL_scan_ledger(ledger_path):

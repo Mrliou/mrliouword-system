@@ -194,6 +194,16 @@ python3 -m pytest tools/dl580/tests/ -v \
 
 ## 七、仍要擁有者裁定的（兩項，都有可用預設值）
 
+> ## ✅ 兩項都已裁定（2026-12-08）
+>
+> 1. **`strict` 預設 `False`** —— 與我下面的預設一致，程式不用改。
+> 2. **`source_ledger_id`：擁有者答「都做」** —— 所以**三種寫法都做成可選**，
+>    不是只挑一種。見第十節。
+>
+> **下面兩項的原本敘述保留不刪**（append_only）—— 它們是當時的待裁定狀態，
+> 不是現在的結論。
+
+
 1. **`strict` 的預設值** —— 我預設 `False`。要改 `True` 說一聲（見第一節的代價）。
 2. **`source_ledger_id` 怎麼寫** —— 我預設帳本檔的檔名（`path.name`）。
    同一個檔案每次都給同一個值，所以 idempotency 成立；但如果 DL580 上有
@@ -272,5 +282,85 @@ Windows 換行那一類問題**在 Linux 上也能實跑重現** —— 直接�
 **必須在 DL580 實機上跑過才算數**。測試裡能證明的只有：
 本平台選到的後端（Linux → fcntl）實際鎖得起來也放得開，
 以及兩個後端都沒有時會大聲失敗。這一條沒有被覆蓋到，我不假裝它有。
+
+---
+
+---
+
+## 十、2026-12-08 追加：三種 `source_ledger_id` 寫法，與 Windows CI
+
+### 十-1 「都做」怎麼落地
+
+擁有者對「`source_ledger_id` 怎麼填」答**「都做」**，所以三種寫法都在
+`Mrliou_MRL_ledger_id()` 裡，由 `strategy` 挑。
+挑選順序：**參數 > 環境變數 `MRL_SYSTEMB_LEDGER_ID_STRATEGY` > `filename`**。
+
+這個欄位是匯入 idempotency 鍵的一半（schema 的
+`UNIQUE (source_ledger_id, source_line_no)`），所以**同一本帳每次都要給同一個值**，
+否則對帳器會把整本帳重新插一遍。三種寫法在這件事上的代價差很多，逐條寫清楚：
+
+| strategy | 值 | 代價 |
+|---|---|---|
+| **`filename`**（預設） | `metering.jsonl` | 穩定、可讀、同檔同值。**不同目錄下的同名帳本檔會被當成同一本帳** |
+| `relpath` | `dl580/metering.jsonl`（相對 `ledger_root`，一律 POSIX 斜線） | 同名不同目錄不會撞。**帳本根目錄搬家時值會變，idempotency 斷掉**。缺 `ledger_root` 或檔案不在它底下 → **拋例外，不默默退回檔名** |
+| `filename_sha256` | `metering.jsonl@3f2a...`（檔案位元組的 sha256 前 16 字元） | **帳本是 append-only，所以每寫一筆整檔雜湊就變** → 這個 id 每寫一筆就不一樣 → 對帳器每跑一次都會用新 id 把整本帳重新插一遍。**idempotency 完全不成立** |
+
+**`filename_sha256` 我不建議用**，它在這裡只因為擁有者要求三種都做。
+它那個後果**寫成了測試斷言**（`test_filename_sha256_的後果_append之後id就變了_idempotency不成立`），
+不是只寫在註解裡 —— 免得日後有人誤用。
+
+接線方式**全部是新增具預設值的具名參數**：
+`Mrliou_MRL_dualwrite_record_usage` 與 `Mrliou_MRL_reconcile` 各加
+`ledger_id_strategy` 與 `ledger_root`；**`source_ledger_id` 明確給值時一律優先**，
+所以既有呼叫端（含既有 16 項測試）行為一個字都沒變。
+
+### 十-2 `tools/` 的 CI 覆蓋 ＝ msvcrt 唯一的真實執行證據
+
+新增 `.github/workflows/mrl-dl580-tools-ci.yml`（**純新增，既有 workflow 一字未改**）。
+
+實讀 `.github/workflows/mrliouword-sdk-ci.yml`：它的 lint 只掃
+`mrliouword_agents/` 與 `modules/` → **`tools/` 先前完全沒有 CI 覆蓋**。
+
+新 workflow 的關鍵是 `strategy.matrix.os: [ubuntu-latest, windows-latest]`：
+
+- **`windows-latest` 上 `fcntl` 不存在、`msvcrt` 存在** → 模組會選到 msvcrt 那條鎖，
+  於是第九節說「在本容器無法執行、沒有被實跑過」的那段程式，
+  **在那一格會被真的執行**。
+- 文字模式把 `"\n"` 譯成 `"\r\n"` 這件事也只有在真的 Windows 上才會發生，
+  所以第九節 P2 的前提在那一格是**實測**而不是推論。
+- `fail-fast: false` —— Linux 那格紅不要把 Windows 那格取消掉，兩格的資訊都要。
+- 有一個 `Report platform and lock backend` 步驟，把 `sys.platform`、`os.linesep`、
+  以及模組實際選到的 `fcntl` / `msvcrt` **印出來**，不靠推論。
+- flake8 **不帶 `--exit-zero`** —— 這一支要真的會紅。
+  （順帶更正我自己：既有 CI 的第二條 flake8 是 `--max-line-length=88 --exit-zero`，
+  我先前回報寫成 100，門檻引用錯了；兩個長度實測都是 0，結論沒變。）
+
+**誠實標註**：`windows-latest` 綠 **不等於 DL580 實機綠**。
+它證明的是「在 Windows 上成立」。DL580 仍須自行重跑。
+
+### 十-3 新增測試
+
+| 組 | 檔 | 跑得到的地方 |
+|---|---|---|
+| 假 msvcrt 跑完 Windows 分支的控制流（重試／超時／解鎖／鎖在位移 0 的 1 個位元組） | `test_..._平台相容_v1.py` | 任何平台 |
+| 本平台**真實**文字模式換行的端到端（不寫死換行幾位元組，讓平台自己決定） | `test_..._平台相容_v1.py` | 任何平台；Windows 上即 CRLF 實測 |
+| 三種 `ledger_id` strategy 與各自的代價 | `test_..._帳本識別_v1.py`（新檔） | 任何平台 |
+
+> 假 msvcrt 證明的是**我這條分支的控制流對**，**不是** msvcrt 本身的行為。
+> 真正的 msvcrt 由 Windows runner 執行。這兩件事不混為一談。
+
+### 十-4 實跑驗證
+
+| 項目 | 輸出 |
+|---|---|
+| `tools/dl580/tests/` 全部（新建資料庫 `mrl_dw_r2`） | **54 passed，0 skipped** |
+| 同一套在**沒有** PostgreSQL 環境變數時（模擬 CI） | **38 passed，16 skipped**，每個 skip 都印出原因 |
+| flake8 `E9,F63,F7,F82` ／ complexity 10 + line 88（**不帶 `--exit-zero`**） | **各 0** |
+| 公開函式 AST 比對 | 消失 **0** 個，新增 `Mrliou_MRL_ledger_id` |
+| `git diff --diff-filter=D vs origin/main` | **0 刪檔** |
+
+過程中沙盒 PostgreSQL 掛掉一次（socket 殘留、程序沒了），
+重啟同一個 data 目錄後全綠。**這是環境問題，不是程式缺陷**，一併記下來，
+免得日後看到那次失敗紀錄誤判。
 
 ---
