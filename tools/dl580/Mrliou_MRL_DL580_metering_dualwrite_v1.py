@@ -42,15 +42,43 @@ psycopg 3 回 list-of-tuple，pg8000 1.31.8 回 tuple-of-list；
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import importlib
 import json
 import os
 import sys
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+
+# ---------------------------------------------------------------------------
+# 檔案鎖後端：**平台相關**，所以兩個都做成可選匯入。
+#
+# 2026-12-08 修正（Codex PR #31 的 P1 finding，實測成立）：
+# 原本第 45 行是無條件 `import fcntl`。fcntl 只有 POSIX 有，而
+# docs/commerce/Mrliou_MRL_移植到源頭_DL580執行指引_v1.md 寫得很清楚，
+# DL580 的 platform 是 **win32** —— 也就是說原本那一行在實際部署目標上
+# **import 就會 ModuleNotFoundError**，雙寫與對帳一行都跑不起來。
+# 這是我自己寫的指引文件就能查到的事實，不是臆測。
+#
+# **誠實標註**：下面 msvcrt 那一條路在本容器（Linux）**無法執行**，
+# 因此沒有被任何測試實跑過。它必須在 DL580 實機上驗證過才算數。
+# 可以在 Linux 上實跑的部分（換行位元組的位置計算）已經補了測試。
+try:  # POSIX
+    import fcntl
+except ModuleNotFoundError:  # pragma: no cover - 只在 Windows 走到
+    fcntl = None  # type: ignore[assignment]
+
+try:  # Windows
+    import msvcrt
+except ModuleNotFoundError:  # pragma: no cover - 只在 POSIX 走到
+    msvcrt = None  # type: ignore[assignment]
+
+#: Windows 上 msvcrt 的非阻塞鎖要自己重試；這是放棄前的等待上限（秒）。
+WINDOWS_LOCK_TIMEOUT_SECONDS = 30.0
+#: 每次重試之間的間隔（秒）。
+WINDOWS_LOCK_RETRY_SECONDS = 0.05
 
 ORIGIN_SIGNATURE = "MrLiouWord"
 
@@ -191,13 +219,61 @@ def _Mrliou_MRL_ledger_lock(ledger_path: Path) -> Iterator[None]:
     """
     lock_path = ledger_path.with_name(ledger_path.name + LOCK_SUFFIX)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_BINARY", 0)
+    fd = os.open(str(lock_path), flags, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
+        _Mrliou_MRL_lock_fd(fd, lock_path)
+        try:
+            yield
+        finally:
+            _Mrliou_MRL_unlock_fd(fd)
     finally:
-        fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
+
+
+def _Mrliou_MRL_lock_fd(fd: int, lock_path: Path) -> None:
+    """取得 fd 的排他鎖。POSIX 走 fcntl，Windows 走 msvcrt，兩者都沒有就大聲失敗。
+
+    **誠實標註**：msvcrt 那一條在本容器（Linux）無法執行，沒有被實跑過。
+    """
+    if fcntl is not None:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return
+    if msvcrt is not None:  # pragma: no cover - 只在 Windows 走到
+        # msvcrt.locking 鎖的是「從目前檔案位置起 n 個位元組」，
+        # 所以先 seek 到 0，鎖 1 個位元組就夠當互斥旗標（可以鎖在 EOF 之外）。
+        # LK_NBLCK 是非阻塞，被別人鎖住時丟 OSError，所以要自己重試。
+        # 不用 LK_LOCK：它只重試 10 秒就放棄，而且錯誤訊息不好判斷。
+        deadline = time.monotonic() + WINDOWS_LOCK_TIMEOUT_SECONDS
+        while True:
+            os.lseek(fd, 0, os.SEEK_SET)
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                return
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise MrliouMRLDualWriteError(
+                        f"等不到帳本鎖（{WINDOWS_LOCK_TIMEOUT_SECONDS} 秒）："
+                        f"{lock_path}。可能有別的寫入者一直握著它。"
+                        "**這一筆還沒有寫進 .jsonl**，兩邊都沒有新資料。"
+                    ) from None
+                time.sleep(WINDOWS_LOCK_RETRY_SECONDS)
+    raise MrliouMRLDualWriteError(
+        "這個平台既沒有 fcntl（POSIX）也沒有 msvcrt（Windows），"
+        "無法取得帳本鎖。**不會在沒有鎖的情況下硬寫** —— "
+        "沒有鎖就無法保證「量大小 → 寫 → 再量大小」不被插入，"
+        "算出來的位置會是錯的。"
+    )
+
+
+def _Mrliou_MRL_unlock_fd(fd: int) -> None:
+    """放開 _Mrliou_MRL_lock_fd 取得的鎖。"""
+    if fcntl is not None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return
+    if msvcrt is not None:  # pragma: no cover - 只在 Windows 走到
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
 
 
 def Mrliou_MRL_serialize_record(record: Dict[str, Any]) -> bytes:
@@ -221,32 +297,62 @@ def Mrliou_MRL_line_position(
     （見該 SQL 的註解；CHECK (source_line_no >= 1) 因此剛好正確，
     第一行的位移 0 → 位置 1）。
 
-    生產端在檔尾缺換行時會先補一個分隔 "\\n"（_Mrliou_MRL_needs_newline_separator），
-    所以不能直接把 size_before 當答案 —— 用前後大小差推出補了幾個位元組。
+    生產端在檔尾缺換行時會先補一個分隔符（_Mrliou_MRL_needs_newline_separator），
+    所以不能直接把 size_before 當答案。
+
+    2026-12-08 修正（Codex PR #31 的 P2 finding，實測成立）：
+    原本的算法是 `separator = written - (len(line_bytes) + 1)`，只接受 0 或 1，
+    也就是**假設結尾換行一定是 1 個位元組**。生產端是
+    `path.open("a", encoding="utf-8")` —— **文字模式、預設 newline**，
+    所以 Python 會把 "\\n" 譯成 os.linesep：POSIX 上 1 個位元組，
+    **Windows 上是 "\\r\\n" 兩個位元組**。而 DL580 的 platform 是 win32。
+    於是在實際部署目標上：沒有分隔符時 written = len + 2 → separator 被算成 1
+    → offset 偏掉 1 個位元組 → 位元組比對失敗 → **每一筆正常的雙寫都會在
+    `.jsonl` 已經寫進去之後拋例外**，連 strict=False 都擋不住
+    （這個 raise 在定位段，不在鏡像段）。
+
+    現在的算法**不假設換行是幾個位元組**，改成實測：
+    把這次 append 的那一段位元組讀回來，在裡面找 line_bytes 的位置。
+    找到就是答案（find 本身就是逐位元組比對），而且要求
+    「這一段扣掉我們那一行之後，剩下的只能是換行位元組」。
+    這樣 "\\n"、"\\r\\n"、甚至生產端日後改寫法，都不用再改這裡。
     """
     size_after = ledger_path.stat().st_size
     written = size_after - size_before
-    expected = len(line_bytes) + 1  # 我們那一行 + 它自己的結尾換行
-    separator = written - expected
-    if separator not in (0, 1):
+    if written < len(line_bytes):
         raise MrliouMRLDualWriteError(
-            "帳本檔大小變化與預期不符，無法確定剛寫那一行的位置："
+            "帳本檔長出來的位元組比我們那一行還短，無法確定位置："
             f"size_before={size_before} size_after={size_after} "
-            f"written={written} expected={expected}（差 {separator}）。"
-            "可能有別的寫入者繞過本模組的鎖同時 append。"
+            f"written={written} line={len(line_bytes)}。"
+            "這一筆**可能已經在 .jsonl 裡**（append-only，無法回滾）；"
+            "請用 Mrliou_MRL_reconcile 對帳。"
+        )
+    with ledger_path.open("rb") as handle:
+        handle.seek(size_before)
+        region = handle.read(written)
+    index = region.find(line_bytes)
+    if index < 0:
+        raise MrliouMRLDualWriteError(
+            "在這次 append 的區段裡找不到生產端寫出的那一行，不鏡像可疑資料。"
+            f"region={region[:160]!r} want={line_bytes[:160]!r}"
+        )
+    if region.find(line_bytes, index + 1) >= 0:
+        raise MrliouMRLDualWriteError(
+            "這次 append 的區段裡出現兩份一樣的位元組，無法判斷哪一份是我們寫的。"
+            "可能有別的寫入者繞過本模組的鎖同時 append 了同樣的內容。"
             "這一筆**已經在 .jsonl 裡**（append-only，無法回滾）；"
             "請用 Mrliou_MRL_reconcile 補鏡像。"
         )
-    offset = size_before + separator
-    with ledger_path.open("rb") as handle:
-        handle.seek(offset)
-        got = handle.read(len(line_bytes))
-    if got != line_bytes:
+    padding = region[:index] + region[index + len(line_bytes):]
+    if padding.strip(b"\r\n"):
         raise MrliouMRLDualWriteError(
-            f"位置 {offset} 讀回的位元組與生產端寫出的不符，不鏡像可疑資料。"
-            f"got={got[:120]!r} want={line_bytes[:120]!r}"
+            "這次 append 的區段除了我們那一行與換行之外還有別的位元組，"
+            "可能有別的寫入者繞過本模組的鎖同時 append："
+            f"padding={padding[:160]!r}。"
+            "這一筆**已經在 .jsonl 裡**（append-only，無法回滾）；"
+            "請用 Mrliou_MRL_reconcile 補鏡像。"
         )
-    return offset + 1
+    return size_before + index + 1
 
 
 # ---------------------------------------------------------------------------
@@ -422,6 +528,12 @@ def Mrliou_MRL_scan_ledger(ledger_path: Any) -> Iterator[Tuple[int, bytes]]:
 
     空行跳過：生產端在檔尾缺換行時會補分隔符，可能留下空行。
     只讀，不改寫任何位元組（LAW-2）。
+
+    2026-12-08 修正（和 P1／P2 同一個根因，Codex 沒抓到這一條，是我自己查到的）：
+    原本只 rstrip(b"\\n")。生產端在 Windows 上寫出的是 "\\r\\n"，
+    那樣會在 stripped 尾端留一個 "\\r"，於是對帳器存進
+    raw_line_bytes 的位元組與 sha256 **和雙寫端存的不一樣**
+    （雙寫端存的是不含任何換行的那一行）。改成 rstrip(b"\\r\\n")。
     """
     path = Path(ledger_path)
     if not path.exists():
@@ -429,7 +541,7 @@ def Mrliou_MRL_scan_ledger(ledger_path: Any) -> Iterator[Tuple[int, bytes]]:
     offset = 0
     with path.open("rb") as handle:
         for raw in handle:
-            stripped = raw.rstrip(b"\n")
+            stripped = raw.rstrip(b"\r\n")
             if stripped:
                 yield offset + 1, stripped
             offset += len(raw)

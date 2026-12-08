@@ -212,3 +212,65 @@ python3 -m pytest tools/dl580/tests/ -v \
 - 未填費率（`Mrliou_MRL_rate_card_決策資訊表_v1.md` 維持 0 價格）
 - 未發任何 DDL；未 `DROP` 任何資料庫物件；臨時實例與測試資料庫全部保留
 - 0 刪檔
+
+---
+
+## 九、2026-12-08 追加：DL580 是 Windows，我第一版寫的是 Unix-only 的程式
+
+Codex 在 PR #31 留了兩條 finding（P1、P2），**兩條都實測成立**，而且根因同一個：
+**我把 DL580 當成 POSIX 在寫**，可是 DL580 的 platform 是 `win32` ——
+這件事就寫在**我自己寫的** `docs/commerce/Mrliou_MRL_移植到源頭_DL580執行指引_v1.md`
+第 114 行（`hostname / platform` = `MRL-DL580` / `win32` / x64）。
+不是臆測，是查我自己的文件就能查到的事實。
+
+查證之後我又自己找到第三條同根因的問題，Codex 沒抓到。
+
+| # | 問題 | 在 DL580 上的實際後果 |
+|---|---|---|
+| **P1** | 第 45 行 `import fcntl` 是**無條件**的，而 fcntl 只有 POSIX 有 | **import 就 `ModuleNotFoundError`**。雙寫與對帳一行都跑不起來，跟資料庫設定無關 |
+| **P2** | 位置計算假設結尾換行是 **1 個位元組** | 生產端用 `path.open("a", encoding="utf-8")`，**文字模式、預設 newline**，Windows 上 `"\n"` 被譯成 `"\r\n"`（2 個位元組）。沒有分隔符時 `written = len + 2`，舊公式把多出來的 `\r` 誤認成「前面補了分隔符」，`offset` 偏 1 → 位元組比對失敗 → **每一筆正常雙寫都在 `.jsonl` 已經寫進去之後拋例外**，`strict=False` 也擋不住（這個 raise 在定位段，不在鏡像段） |
+| **我自己查到的** | `Mrliou_MRL_scan_ledger` 只 `rstrip(b"\n")` | CRLF 檔上每一行尾端留一個 `\r`，對帳器存進 `raw_line_bytes` 與 `source_line_sha256` 的位元組**和雙寫端存的不一樣**（雙寫端存的是不含任何換行的那一行） |
+
+### 改法
+
+**P1 —— 鎖做成可插拔，兩個後端都是可選匯入**
+
+`fcntl`（POSIX）與 `msvcrt`（Windows）各包一層 `try/except ModuleNotFoundError`，
+取鎖時依序挑；**兩個都沒有就拋例外，不會在沒有鎖的情況下硬寫**
+（沒有鎖就無法保證「量大小 → 寫 → 再量大小」不被插入，算出來的位置會是錯的，
+那比拋例外糟）。Windows 用 `LK_NBLCK` 自己重試到 30 秒，不用 `LK_LOCK`
+（它只重試 10 秒就放棄，錯誤也不好判斷）。
+
+**P2 —— 不再假設換行是幾個位元組，改成實測**
+
+舊：`separator = written - (len(line_bytes) + 1)`，只接受 0 或 1。
+新：把這次 append 的那一段位元組**讀回來**，在裡面 `find(line_bytes)`。
+找到就是答案（`find` 本身就是逐位元組比對），並且要求
+「這一段扣掉我們那一行之後，剩下的只能是換行位元組」。
+`"\n"`、`"\r\n"`、甚至生產端日後改寫法，都不用再改這裡。
+「有人繞過鎖同時 append」這個偵測沒有失去 —— 改由那條 padding 檢查擋下。
+
+**第三條 —— `rstrip(b"\r\n")`**
+
+### 實跑驗證
+
+| 項目 | 輸出 |
+|---|---|
+| 平台相容測試（新檔，**不需要 PostgreSQL**，任何機器都跑得到） | **14 passed** |
+| 雙寫測試全部（新建資料庫 `mrl_dw_fix`） | **30 passed**（原 16 + 新 14） |
+| flake8 `E9,F63,F7,F82` ／ complexity 10 + line 100 | **各 0** |
+| 模擬 Windows：攔掉 `fcntl` 的 import 之後再 import 本模組 | **import OK**；`fcntl=None, msvcrt=None`；取鎖時大聲失敗 |
+| 舊公式在 CRLF 上重算一次 | `written=62 expected=61 separator=1` → `offset` 偏 1 → 必定拋例外 |
+
+Windows 換行那一類問題**在 Linux 上也能實跑重現** —— 直接把 `"\r\n"` 寫進檔案即可，
+不需要 Windows。所以 P2 與第三條是真的被測試擋住了。
+
+### 還是沒被驗證的那一塊（誠實標註）
+
+**`msvcrt` 的鎖在本容器（Linux）無法執行，沒有被任何測試實跑過。**
+它的正確性目前只有「照 msvcrt 的語意寫」這個程度的保證，
+**必須在 DL580 實機上跑過才算數**。測試裡能證明的只有：
+本平台選到的後端（Linux → fcntl）實際鎖得起來也放得開，
+以及兩個後端都沒有時會大聲失敗。這一條沒有被覆蓋到，我不假裝它有。
+
+---
