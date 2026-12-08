@@ -5,13 +5,36 @@
 #      tools/ 完全沒有 CI 覆蓋。
 #   2. 更重要的是 windows-latest 這一格。tools/dl580 的雙寫程式要跑在 DL580 上，
 #      而 DL580 的 platform 是 win32
-#      （docs/commerce/Mrliou_MRL_移植到源頭_DL580執行指引_v1.md）。
+#      （docs/commerce/Mrliou_MRL_移植到源頭_DL580執行指引_v1.md 第四節）。
 #      Windows 上 fcntl 不存在、msvcrt 存在，所以模組會選到 msvcrt 那條鎖，
 #      而那條鎖在 Linux 容器裡**無法執行**。這一格是它唯一的真實執行證據。
 #      文字模式把 "\n" 譯成 "\r\n" 這件事也只有在真的 Windows 上才會發生。
 #
+# 為什麼 Windows 那格**完全不用 git**（2026-12-08 兩次實測）：
+#   第一次：actions/checkout@v3 整個倉庫 →
+#     error: invalid path '.github/instructions/*.instructions.md'、exit 128
+#   第二次：actions/checkout@v4 + non-cone sparse-checkout（只要 /tools/dl580/）→
+#     log 顯示 sparse 已設定（core.sparseCheckout true、sparse-checkout 檔已寫），
+#     但 git checkout **還是同一個錯**。
+#   結論：Windows 版 git 在**建立 index 項目**時就拒絕這個路徑，
+#   不是等到要在工作樹建檔案才拒絕 —— 所以 sparse-checkout 擋不掉它，
+#   只要 git 碰這個 commit 的樹就一定失敗。
+#
+#   倉庫裡有 2 個檔名含 Windows 禁止字元的檔（git ls-files -z 逐位元組掃出來，
+#   投影 840 檔中 2 個、源頭 main 969 檔中同樣 2 個）：
+#     .github/instructions/*.instructions.md          （含 *）
+#     倉庫根目錄的「以下檔案的副本：…的?是…2.heic」     （含 ?）
+#   這是既有的倉庫問題，不是本 PR 造成的。
+#   **要不要改那兩個檔名是擁有者的決定**（改名在 git 眼裡是刪除＋新增，
+#   碰到 LAW-2 NO_DELETE），所以這裡只繞過，不動倉庫內容。
+#
+#   繞法：prep 這個 job 在 Linux 上 checkout（那邊的檔名完全合法），
+#   把 tools/dl580 與 .flake8 當 artifact 上傳；
+#   platform 這個 job 兩個 OS 都只下載 artifact，**Windows 上一行 git 都不跑**。
+#
 # **誠實標註**：windows-latest 綠 **不等於** DL580 實機綠。
-#   它證明的是「在 Windows 上成立」。DL580 仍須自行重跑。
+#   它證明的是「在 Windows 上成立」。DL580 仍須自行重跑，
+#   而且 DL580 上要先解決上面那個 clone 問題才拿得到這些檔。
 #
 # 本檔是純新增，一個字都沒有改既有的 workflow。
 
@@ -35,8 +58,31 @@ on:
   workflow_dispatch:
 
 jobs:
+  prep:
+    name: 取出 tools/dl580（在 Linux 上做，Windows 的 git 過不了）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Upload tools/dl580
+        uses: actions/upload-artifact@v4
+        with:
+          name: mrl-dl580-tools
+          # .flake8 一起帶：倉庫根目錄那份設定有 extend-ignore = E501，
+          # 少了它 lint 會用 flake8 預設值，跟倉庫本身的意圖不一致。
+          # （不過 tools/dl580 的程式即使沒有那份設定也是 0 —— 已實測。）
+          # **pytest.ini 刻意不帶**：它有 asyncio_mode = auto，
+          # 帶了就會要求 pytest-asyncio，而這一支只需要 pytest。
+          # 明確給 pytest 路徑會蓋掉 testpaths，所以不帶它沒有副作用。
+          path: |
+            tools/dl580
+            .flake8
+          include-hidden-files: true
+          if-no-files-found: error
+
   platform:
     name: tools/dl580 (${{ matrix.os }})
+    needs: prep
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false      # Linux 紅不要把 Windows 那格取消掉 —— 兩格的資訊都要
@@ -44,31 +90,10 @@ jobs:
         os: [ubuntu-latest, windows-latest]
 
     steps:
-      # 為什麼不是整個倉庫 checkout（2026-12-08 實測）：
-      #   windows-latest 的第一次執行在 checkout 就掛了，
-      #   error: invalid path '.github/instructions/*.instructions.md'
-      #   倉庫裡有兩個檔名含 Windows 禁止字元的檔（實測，投影與源頭 main 都有）：
-      #     .github/instructions/*.instructions.md          （含 *）
-      #     以下檔案的副本：…的?是…2.heic（倉庫根目錄）     （含 ?）
-      #   Windows 檔案系統建不出這種名字，所以**整個倉庫在 Windows 上 clone 不下來**。
-      #   這是既有的倉庫問題，不是本 PR 造成的 —— 要不要改那兩個檔名是擁有者的決定
-      #   （改名在 git 眼裡是刪除＋新增，碰到 LAW-2 NO_DELETE），我不自行動手。
-      #
-      # 繞法：只簽出 tools/dl580，就不會碰到那兩個路徑。
-      #   必須用 **non-cone** 模式：cone 模式會連倉庫根目錄的檔案一起簽出，
-      #   而那個 .heic 就在根目錄 —— cone 模式擋不掉它。
-      - uses: actions/checkout@v4
+      - name: Download tools/dl580
+        uses: actions/download-artifact@v4
         with:
-          #   /.flake8 也要簽出：倉庫根目錄那份設定有 extend-ignore = E501，
-          #   不簽出的話 lint 會用 flake8 預設值，跟倉庫本身的意圖不一致。
-          #   （不過 tools/dl580 的程式即使沒有那份設定也是 0 —— 已實測。）
-          #   **pytest.ini 刻意不簽出**：它有 asyncio_mode = auto，
-          #   簽出了就會要求 pytest-asyncio，而這一支只需要 pytest。
-          #   明確給 pytest 路徑會蓋掉 testpaths，所以不簽它沒有副作用。
-          sparse-checkout: |
-            /.flake8
-            /tools/dl580/
-          sparse-checkout-cone-mode: false
+          name: mrl-dl580-tools
 
       - name: Set up Python
         uses: actions/setup-python@v4
@@ -79,6 +104,10 @@ jobs:
         run: |
           pip install --upgrade pip
           pip install pytest flake8
+
+      - name: Show what we got
+        run: |
+          python -c "import pathlib; print('\n'.join(sorted(str(p) for p in pathlib.Path('tools/dl580').rglob('*') if p.is_file())))"
 
       - name: Report platform and lock backend
         # 把「這一格到底選到哪個鎖後端」印出來，不要靠推論。
