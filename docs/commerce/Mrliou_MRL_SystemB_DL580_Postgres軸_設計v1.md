@@ -42,6 +42,22 @@ deployment_boundary:
 
 ## 二、一個真正需要你裁定的分叉：誰是帳本正本
 
+> ## ✅ 已裁定（2026-12-08）：**擁有者選 C（雙寫）**
+>
+> 實作與設計見 **`docs/commerce/Mrliou_MRL_SystemB_DL580_雙寫設計_v1.md`**，
+> 程式在 `tools/dl580/Mrliou_MRL_DL580_metering_dualwrite_v1.py`。
+>
+> **本節下面我原本建議 B 的那段論述保留不刪**（append_only）——
+> 它是當時的判斷依據，不是現在的結論。
+>
+> 一件當時沒寫清楚、實作時才確認的事：**對稱的 C（兩邊都成功或都不寫）
+> 在這個結構上做不到** —— `.jsonl` 是 append-only，寫下去無法回滾。
+> 實際落地的 C 是「`.jsonl` 先寫、Postgres 緊接著寫、分歧時 `.jsonl` 為準、
+> 缺口由對帳器補」。下表 C 列寫的「兩邊不一致時無法判斷誰對」這個顧慮，
+> 就是用「`.jsonl` 為準」這條規則消掉的 —— 不是靠原子性消掉的。
+> 詳見雙寫設計文件第一節。
+
+
 `Mrliou_MRL_Metering_v1.py` 現在的帳本是 append-only 的 `.jsonl`，LAW-2 由檔案層保證
 （只 append、壞行留在原處不改寫、`allow_nan=False` 當第二道防線）。
 加進 PostgreSQL 之後，正本是誰？三條路，結果差很多：

@@ -58,6 +58,16 @@ CREATE TABLE IF NOT EXISTS mrl_systemb.metering_ledger (
     -- 位元組相同的兩行各有各的行號，兩筆都進得來。
     source_ledger_id   text     NOT NULL,   -- 哪一個 .jsonl（穩定識別字串，由 importer 決定寫法）
     source_line_no     bigint   NOT NULL,   -- 該檔案中的行號，1 起算
+    -- **語意敲定（2026-12-08，Mrliou_MRL_DL580_metering_dualwrite_v1 的寫入端）**
+    -- 上面那行原註解（「該檔案中的行號，1 起算」）**原樣保留不刪**（append_only），
+    -- 但它不是實際寫進來的語意。寫入端實際存的是
+    -- **「該行第一個位元組的 1-based 位置」（位移 + 1）**，不是第幾行的序號。
+    -- 為什麼是位置：行號要數整個檔案（每次寫入 O(檔案大小)），位置是 O(1) 且精確；
+    -- 而且生產端 Mrliou_MRL_record_usage 不回傳行號也不回傳位移，位置可以由
+    -- 「寫前檔案大小 / 寫後檔案大小」精確推出並逐位元組驗證。
+    -- 第一行的位移是 0 → 位置 1，所以下面的 CHECK (>= 1) 剛好正確。
+    -- 欄位名留著 line_no 不改（schema 已驗證過，改名要整套重驗）；
+    -- 讀這個欄位的人請照本註解的語意理解，不要當成行序號。
 
     -- 來源那一行的 SHA-256，**對 raw_line_bytes 算**（可重現）。
     -- 角色是完整性檢查（偵測位元組被改），不是身分 —— 故刻意**不加 UNIQUE**。
