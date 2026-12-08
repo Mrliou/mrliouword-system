@@ -1,0 +1,126 @@
+# Session 紀錄 — C（雙寫）實作與 PR #30 合併
+
+- 日期：2026-12-08
+- 主題：擁有者四項裁定的執行（合 #30、實作 C 雙寫、#20 處置選項）
+- 分支：`claude/dl580-dualwrite-c-v1`
+- origin_signature：MrLiouWord
+
+## 一、擁有者的四項裁定
+
+| # | 題目 | 裁定 |
+|---|---|---|
+| 1 | PR #30 要不要合 | **直接合** |
+| 2 | 誰是帳本正本 | **C（雙寫）** ← 不是我建議的 B |
+| 3 | PostgreSQL 驅動 | 「等正本裁定後再談」 |
+| 4 | PR #20 | 「順便告訴我 #20 該怎麼收尾」 |
+
+第 3 題的前提在同一批就被滿足了（正本已定）。我沒有回頭再問一次，
+而是**把程式寫成驅動無關與憑證無關**，讓那一題不卡任何進度。
+
+## 二、做了什麼
+
+1. **合併 PR #30** —— merge commit `55cbe29e0b26ce848ea43e446d9584c73b422d0d`，
+   合併前即時復查 `clean` + 10/10 綠，帶 `sha` 鎖 head，分支保留不刪。
+2. **`tools/dl580/Mrliou_MRL_DL580_metering_dualwrite_v1.py`** —— C 的雙寫實作。
+3. **`tools/dl580/tests/test_Mrliou_MRL_DL580_metering_dualwrite_v1.py`** —— 16 項實跑測試。
+4. **`docs/commerce/Mrliou_MRL_SystemB_DL580_雙寫設計_v1.md`** —— 設計與實測輸出。
+5. **`docs/commerce/Mrliou_MRL_PR20_處置選項_v1.md`** —— #20 的三條路與代價。
+6. Postgres 軸設計文件第二節標上「已裁定 C」，**原本建議 B 的論述保留不刪**。
+7. SQL 加 `source_line_no` 語意註解（純新增註解，不動 schema）。
+
+## 三、最重要的一件事：我沒有假裝做到 C
+
+實讀生產端 `Mrliou_MRL_record_usage` 第 242–307 行後確認：
+它 `path.open("a")` append 一行就回傳，而 `.jsonl` 是 append-only，
+**寫下去無法回滾**。所以「兩邊都成功、否則都不寫」的對稱 C
+**在這個結構上不可能實作**。
+
+我沒有把 B 包裝成 C 交出去，也沒有聲稱做到了原子性。實際落地的 C 是：
+
+> `.jsonl` 先寫 → Postgres 緊接著寫（同一個呼叫內）→ 分歧時 `.jsonl` 為準
+> → 缺口由對帳器補
+
+這件事寫在程式檔頭、設計文件第一節，並且**寫成測試斷言**
+（`test_資料庫不可用_strict_True_拋例外但jsonl已經寫進去了`），
+免得日後有人以為 `strict=True` 等於原子性。
+
+## 四、測試抓到我自己兩個錯誤
+
+**這是本次最有價值的部分。** 「驅動無關」原本是我的宣稱，
+寫了一項用 pg8000 實跑的測試之後，它第一次跑就抓到：
+
+1. **`pg8000` 1.31.8 的 `Cursor` 不支援 context manager。**
+   我寫了 6 處 `with conn.cursor() as cur:` —— psycopg 全綠，pg8000 丟
+   `TypeError: 'Cursor' object does not support the context manager protocol`。
+   DB-API 2.0 本身也只保證 `close()`。→ 自己包 `_Mrliou_MRL_cursor`。
+2. **兩個驅動的結果列容器型別不同**：psycopg 回 list-of-tuple，
+   pg8000 回 tuple-of-list。本模組不依賴它（只用 `rowcount`），但這點
+   寫進了模組檔頭警告呼叫端。
+
+**教訓**：「可插拔」「無關」「相容」這類詞如果沒有第二個實作實跑過，
+就只是願望。要嘛測，要嘛不要寫那個詞。
+
+## 五、另外兩次「先查清楚再下結論」
+
+### 1. 生產端測試 7 項失敗 —— 不是缺陷，是我的環境
+
+第一次跑生產端自己的測試：`7 failed / 109 passed`。我沒有寫成「生產端有問題」，
+而是去查錯誤訊息：`FileNotFoundError: .../core/particle_dict.json`。
+原因是**我的稀疏 clone 只拿了 `modules/`**。補上 `core` → 3 failed；
+再查，缺 `registry/system_registry.yaml` 與
+`docs/references/licenses/chatserver-license.txt`；補上 `docs registry` →
+**129 passed**。零缺陷，與我無關。
+
+### 2. 單檔載入生產端模組 —— 被證明行不通
+
+我原本用 `MRL_SYSTEMB_METERING_PATH` 指到單一個 `.py`。實測失敗：
+`Mrliou_MRL_Metering_v1` 相對 import 同套件的 `Mrliou_MRL_License_v1`，
+後者又 import SystemA 的 `Mrliou_MRL_Identity_v1` 與 `Mrliou_MRL_Provenance_v1`。
+→ 改成 `MRL_SYSTEMB_REPO_ROOT` 指倉庫根目錄，並把原因寫進註解。
+
+## 六、`DROP SCHEMA` 被擋下，第二次了
+
+要乾淨的測試狀態時，我又想用 `DROP`。權限分類器擋下，**擋得對**。
+改用新建測試資料庫（`mrl_v2` / `mrl_final` / `mrl_c` / `mrl_dualwrite_test`），
+舊狀態全部留著可對照。測試之間用獨一無二的 `source_ledger_id` 隔離 ——
+而且 append-only trigger 本來就會擋 `DELETE` / `TRUNCATE`，想清表也清不掉。
+**教訓固化**：要乾淨狀態時先想「能不能用新建達成」。
+
+## 七、實測輸出（沙盒，**不是 DL580 實機**）
+
+PostgreSQL 16.15、psycopg 3.3.9、pg8000 1.31.8、Python 3.13。
+
+| 項目 | 輸出 |
+|---|---|
+| 雙寫測試 | **16 passed** |
+| 生產端自己的測試（補完 checkout 後） | **129 passed** |
+| flake8（致命組 E9,F63,F7,F82） | **0** |
+| flake8（complexity 10 / line 100） | **0** |
+| DDL 加註解後重新套用 | `rc=0`、`tables=3` |
+| 刪檔數 | **0**（`git diff --diff-filter=D --name-only origin/main` 無輸出） |
+
+CI 實測掃描範圍：`flake8 mrliouword_agents/ modules/`、`black mrliouword_agents/`、
+`mypy mrliouword_agents/`、`bandit mrliouword_agents/`、`pytest --cov=mrliouword_agents`
+—— 本次新增檔案在 `tools/` 下，**CI 不會掃到它們**，所以我自己跑了 flake8。
+這一點誠實記下：`tools/` 目前沒有 CI 覆蓋。
+
+## 八、未改動
+
+- 未改 `modules/MRL_SystemB_CommerceLayer/` 與 `modules/MRL_SystemA_ParticleLayer/`
+  任何一個檔（鏡像向生產端對齊，不反過來改生產端）
+- 未改 `registry/system_registry.yaml`、`registry/rules/naming_rules_v1.yaml`、
+  `.mrliou/authority-lock.json`、既有 MIT 授權宣告
+- **未動 PR #20**（只寫了處置選項文件）
+- 未填費率
+- 程式永不發 DDL
+- 未 `DROP` 任何資料庫物件；臨時實例與四個測試資料庫全部保留
+
+## 九、仍待擁有者裁定
+
+1. **`strict` 預設值** —— 我預設 `False`（DB 斷線不該讓計量停擺）。
+2. **`source_ledger_id` 寫法** —— 我預設帳本檔名；若 DL580 上有不同目錄同名的
+   帳本檔會被當成同一本帳，要改成相對路徑說一聲。
+3. **驅動裝哪個**（程式兩個都支援）：`psycopg[binary]` 效能與成熟度較好但帶 C
+   extension；`pg8000` 純 Python，嚴守 `deployment_boundary` 字面。
+4. **PR #20 走哪條路**（見處置選項文件；我建議路 A：關閉並留說明）。
+5. 是否合併本次的 PR。
