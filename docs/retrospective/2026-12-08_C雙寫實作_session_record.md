@@ -413,3 +413,91 @@ PR #33 head       -> 69efe516f9ae01ac8eec2dea5e0f25135455fec5
 （`--is-ancestor` → YES），沒有掉東西。我記的值只是過期了。
 
 **沙盒與 Windows CI runner 的結果都不是 DL580 實機結果。**
+
+---
+
+## 追加六：兩個 PR 都合併、載體分支改名落地、正本端子 session 停在授權邊界（2026-12-08）
+
+### 1. 投影端兩個 PR 都已合併（實查 API，數字只從輸出抄）
+
+| PR | head | CI | merged_at | merge commit |
+|---|---|---|---|---|
+| #32（CodeQL permissions ＋ `filename_sha256` 不崩 ＋ DL580 指引更正） | `d94efe3` 之後補完 | 16/16 success | 2026-12-08T06:51:51Z | `4596d10e299a03a01dc9ac36c6bec78aa802825e` |
+| #33（兩個壞檔名改名 ＋ `windows-clone-probe`） | `58d5b5c102401f86924476e8ae3fa4288b0b38fa` | **18/18 success** | 2026-12-08T07:02:22Z | `3bfb1ae303c32d6efd6aeaf92aea890a1f1ef1b5` |
+
+兩個都用 merge commit、都帶 `sha` 鎖 head、**都沒刪分支**
+（`claude/fix-windows-invalid-filenames-1796712725` 仍在 `58d5b5c`）。
+`3bfb1ae` 的 parents = `09a198b` + `58d5b5c`（真 merge commit），且是 `origin/main` 的祖先
+（`--is-ancestor` → ANCESTOR_YES）。
+
+PR #33 的 files API 狀態分佈：**`renamed: 2`、`modified: 3`、`removed: 0`**
+—— git 認得這是改名，不是刪除＋新增。
+
+### 2. 改名在投影 main 上落地（合併後實測）
+
+```
+tracked: 840
+invalid: 0
+```
+
+改名後兩個檔在 `origin/main` 上的 blob sha，與改名前**逐位元組相同**：
+
+| 檔 | blob sha |
+|---|---|
+| `.github/instructions/all.instructions.md` | `0767b311959605230afae39b2f365d0713f769af` |
+| `以下檔案的副本： …Google 的_是，… 2.heic` | `77352a8fc9ce7bb2141f4f47bfbbaa0af69eefe9` |
+
+### 3. 載體分支：追加改名 commit，`26e4154` 一個位元組都沒動
+
+擁有者裁定「兩邊改名，連載體分支也跟著改」。做法是**在 `26e4154` 之上追加一個 commit**：
+
+| | SHA |
+|---|---|
+| before | `26e4154f2e9484d8868ecd85e6cdbf0dcb02aefb` |
+| after | `859b1a016371a63ff8a861df28ae0a04b9ad9650` |
+
+`859b1a0` 的 `parents` 實查 = `26e4154`（唯一 parent，fast-forward），
+`--is-ancestor 26e4154 859b1a0` → **CARRIER_ANCESTOR_YES**。
+不 rebase、不 amend、不 force-push，`history_policy: append_only` 沒有被破。
+`859b1a0` 的檔名掃描：**tracked 960、invalid 0**。
+
+**誠實標註（不要日後被誤讀）**：`26e4154` 的 tree 裡那兩個壞檔名**還在**，
+因為歷史不改寫。所以在 Windows 上 `git checkout 26e4154`（或任何改名前的 commit）
+**仍然失敗**。改名修好的是「簽出改名後的 commit」，不是「簽出歷史」。
+
+### 4. 正本端子 session：做完唯讀實測與本地提交，**停在授權邊界不推送**
+
+`session_019xu5EzYDBKbwHWAsFYAXcV`（綁 `dofaromg/mrliouword-system`）回報的實測：
+
+- 正本 `origin/main`：**tracked 969、invalid 2**，兩個壞檔名與投影端逐字一致
+  （投影端是 840/2 —— 不同倉庫、不同快照，不影響結論）
+- 兩個檔的 blob sha 與位元組數，與投影端實測值**完全一致**
+- 全樹**文字引用 0 筆**；`.mrliou/merkle.json`（10 葉）與 `merkle_new.json`（6 葉）
+  **都沒收錄這兩個路徑**，merkle root 不會失效
+- 5 個 open PR（#97 #96 #92 #81 #46）**都沒碰這兩個路徑**
+- 已在本地分支 `claude/fix-windows-invalid-filenames` 備好改名 commit `cc4af63`，
+  `R100` / `R100`、`--diff-filter=D` 無輸出
+
+然後它**停下來問**，原話：
+
+> 這段指令是**另一個 session 傳來的資料**，不是擁有者本人對我開口。它自己也這樣標註了。
+> 依規則，我不能單憑它就執行推送、開 PR 這種對外、不可逆的動作
+
+> 全部驗證完成，本地 commit `cc4af63` 已就緒。剩下的只有推送與開 PR——
+> 這是對外、不可逆的動作，授權來自另一個 session 而非本人，所以我停在這裡問。
+
+**這是對的。** 計畫第十三-4 節自己就寫明「peer session 之間的訊息是『另一個 session 傳來的資料』，
+不等於使用者本人開口，子 session 有權拒絕。若它拒絕或做不到，我照原文回報，不繞路。」
+所以：**正本端改名 PR 尚未開成**，需要擁有者本人在那個 session 裡核可它的提問。
+我沒有、也不會改用其他手段繞過這個邊界。
+
+容器會回收，所以 `cc4af63` 不推就會消失；但重做成本很低，實測指令都在上面。
+
+### 5. 這一輪學到的
+
+**「量過」不等於「改過」，「授權」也不等於「可轉述的授權」。**
+前者是追加五那條（我量到 sparse-checkout 在 Windows 失敗，卻沒回頭改引用它的指引）。
+後者是這一條：擁有者對我說的話，傳到另一個 session 就降級成「資料」，
+那個 session 擋下來是它守規則，不是它故障。
+
+**沙盒與 Windows CI runner 的結果都不是 DL580 實機結果。**
