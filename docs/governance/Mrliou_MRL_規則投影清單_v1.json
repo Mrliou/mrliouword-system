@@ -1,0 +1,88 @@
+{
+  "origin_signature": "MrLiouWord",
+  "canonical_authority": "Mr.liou",
+  "registry_key": "mrl_RuleProjectionManifest_v1",
+  "derivative_role": "projection_manifest",
+  "purpose": "記下投影端每個規則檔取自正本的哪一個版本，讓 tools/mrliou_projection_rules_check.py 不連網就能擋漂移。數字全部由指令輸出產生，不是手填。",
+  "source_of_truth": {
+    "repo": "dofaromg/mrliouword-system",
+    "commit": "62ed896db17ed7cd85e785690c4d94ffea918b7d",
+    "commit_date": "2026-12-10T06:21:08+00:00",
+    "read_via": "匿名 git fetch --no-tags https://github.com/dofaromg/mrliouword-system.git main（本容器對正本的 GitHub API 回 403，git 讀取可以）"
+  },
+  "projection": {
+    "repo": "Mrliou/mrliouword-system",
+    "recorded_at": "2026-12-10",
+    "note": "投影不是 source_of_truth。authority-lock invariant：Repository mirrors and organization projections cannot silently become source_of_truth。本檔與 Mrliou_claude.md 的投影區塊就是那個 not-silently。"
+  },
+  "files": [
+    {
+      "path": "Mrliou_claude.md",
+      "mode": "body_only",
+      "role": "canonical",
+      "source_blob": "00e92547093b1675c0ab88fd68065020309214c3",
+      "body_markers": ["<!-- MRL-CANON-BODY:BEGIN -->", "<!-- MRL-CANON-BODY:END -->"],
+      "body_sha256": "9eb7cd247703b47bcabe11c24f490a53e143a07400e20a9e488e7997f031aadc",
+      "body_bytes": 11528,
+      "body_lines": 208,
+      "note": "標記之間的本文逐字照抄正本；標記之外多一個投影聲明區塊，所以整檔 blob 與正本不同，這是刻意的。--build/--check 只看標記之間，不受影響。"
+    },
+    {
+      "path": "CLAUDE.md",
+      "mode": "generated",
+      "role": "adapter",
+      "generated_by": "tools/mrliou_claude_sync.py --build",
+      "expected_blob": "acbf1c28c559efb833aea87409badcdd98d27798",
+      "expected_sha256": "4ed6848e04d65af5ccebb5a75bcb8a5e7fcb56197cfe09b87777a40c2c5f4941",
+      "bytes": 12241,
+      "lines": 217,
+      "note": "與正本的 CLAUDE.md 同一個 blob。一個字都不是手寫的。原名處置依 docs/governance/MRL_NAMING_LINEAGE.md L-001：adapter，保留、不改名、不刪除。"
+    },
+    {
+      "path": "tools/mrliou_claude_sync.py",
+      "mode": "verbatim",
+      "source_blob": "cc4117cf154bddbcbf12a85ba507b8ff1dd9f363",
+      "sha256": "7fab7006373bace6b54ea5a64e2fc576732b4fddd65bb95a8ec69ebe2fdde0fe",
+      "bytes": 5377,
+      "lines": 133
+    },
+    {
+      "path": "docs/retrospective/SESSION_RECORD_TEMPLATE.md",
+      "mode": "verbatim",
+      "source_blob": "523ffb22fdd64f60cbdb658001012a9240c47bab",
+      "sha256": "b73414ac9031a7601cec1530c01b7322044531553addf33da427f77ccdeed903",
+      "bytes": 6502,
+      "lines": 149
+    },
+    {
+      "path": "docs/governance/MRL_NAMING_LINEAGE.md",
+      "mode": "verbatim",
+      "source_blob": "dcde91d9336816a959cbca4d065d927a95136f8e",
+      "sha256": "ebaee27a61a1d88e34b607d518e3e01676531874b1b9826c9c547940d1c71e57",
+      "bytes": 5100,
+      "lines": 110
+    },
+    {
+      "path": "docs/law0/MRL_OPERATING_COGNITION_v1.md",
+      "mode": "verbatim",
+      "source_blob": "f834ef2ddb2b2c398d6e1705e44108e3a2539588",
+      "sha256": "59b908a9d2fdbad37792bd2f62f3f043fc36f4e868f4c7e9b5e4d85348294fa7",
+      "bytes": 8481,
+      "lines": 205
+    },
+    {
+      "path": "MRL_PROVENANCE.md",
+      "mode": "verbatim",
+      "source_blob": "e994be6bd5cf1258cc2c7807df1260a66757af3c",
+      "sha256": "852ca6ebb073ce4301583648d5bc532e29b4955582a750381c173281e512abcb",
+      "bytes": 13761,
+      "lines": 248
+    }
+  ],
+  "not_brought": [
+    {
+      "path": "tools/naming_lineage_check.py",
+      "reason": "它要 registry/MRL_System_MrliouAI_Naming_Registry_v1.yaml（實測投影端不存在）。新增 registry 檔屬於命名／治理權，而 .mrliou/meta.json 寫著 naming_authority: false、governance_authority: false，所以不帶、也不新造一份。"
+    }
+  ]
+}
