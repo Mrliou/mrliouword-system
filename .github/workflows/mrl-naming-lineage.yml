@@ -19,26 +19,26 @@
 name: MRL 命名正名與規則投影
 
 on:
+  # 刻意**不加** paths 過濾。Codex 在 PR #37 指出（review comment 4872176156）：
+  # 清單 docs/governance/Mrliou_MRL_規則投影清單_v1.json 覆蓋 7 個檔，原本的 paths
+  # 有 6 項，但其中只命中清單裡的 3 個，漏掉這四個 ——
+  #   MRL_PROVENANCE.md
+  #   docs/retrospective/SESSION_RECORD_TEMPLATE.md
+  #   docs/governance/MRL_NAMING_LINEAGE.md
+  #   docs/law0/MRL_OPERATING_COGNITION_v1.md
+  # 這四個被 run_offline 逐檔核 sha256，卻過濾不到，而且沒有別的 workflow 會跑
+  # 這支檢查 → 只改它們的 PR 會整個繞過漂移保護。實測確認成立。
+  #
+  # 為什麼不是把那四行補進 paths：補了只修掉這一次。清單日後多一個檔，
+  # 同一個洞就會再開一次，而且沒有任何東西會提醒。拿掉過濾，這一類就不會再發生。
+  # 代價：每個對 main 的 PR 多跑一個 job。這個 job 只裝 flake8，兩支檢查都是
+  # 標準函式庫，是本倉庫最便宜的 job 之一。
   push:
     branches:
       - "MRL_/**"
       - "mrl_/**"
-    paths:
-      - "Mrliou_claude.md"
-      - "CLAUDE.md"
-      - "tools/mrliou_claude_sync.py"
-      - "tools/mrliou_projection_rules_check.py"
-      - "docs/governance/Mrliou_MRL_規則投影清單_v1.json"
-      - ".github/workflows/mrl-naming-lineage.yml"
   pull_request:
     branches: [main]
-    paths:
-      - "Mrliou_claude.md"
-      - "CLAUDE.md"
-      - "tools/mrliou_claude_sync.py"
-      - "tools/mrliou_projection_rules_check.py"
-      - "docs/governance/Mrliou_MRL_規則投影清單_v1.json"
-      - ".github/workflows/mrl-naming-lineage.yml"
 
 permissions:
   contents: read
