@@ -348,3 +348,139 @@ $ python3 -m flake8 <兩支工具> --count --max-complexity=10 --max-line-length
 ---
 
 **沙盒與 CI runner 的結果都不是 DL580 實機結果。**
+
+---
+
+## 追加一、PR #37 已合併 ＋ D-1 升級為已直接驗證（2026-12-10，純追加）
+
+依 `history_policy: append_only`，上面 350 行原文一字不改。
+第七節當時寫「PR 編號與 merge SHA **本檔寫成時尚未產生**，於合併後追加」——補在這裡。
+本節每個數字都從指令輸出抄，沒有一個是填的。
+
+### 追加 1.1 Codex 的 P2：我自己寫下的保證被推翻
+
+PR 開出去之後 Codex 在 `.github/workflows/mrl-naming-lineage.yml` 留了一則 P2
+（review comment `4872176156`）。我逐項實測，**它成立**：
+
+| 項目 | 實測 |
+| --- | --- |
+| 清單覆蓋的檔 | **7** 個 |
+| 原 `paths:` 的項數 | **6** 項 |
+| 其中命中清單的 | **3** 個 |
+| 漏掉的 | `MRL_PROVENANCE.md`／`docs/retrospective/SESSION_RECORD_TEMPLATE.md`／`docs/governance/MRL_NAMING_LINEAGE.md`／`docs/law0/MRL_OPERATING_COGNITION_v1.md` |
+| 有沒有別的 workflow 會跑那支檢查 | `grep -rl 'mrliou_projection_rules_check' .github/workflows/` → **只有這一個檔** |
+
+→ 所以改動那四個檔的 PR **不會觸發任何漂移檢查**。
+這直接推翻我自己寫在 PR 內文與附錄裡的那句「漂移由兩支檢查擋」。
+
+**修法：整個拿掉 `paths:`**（`push` 與 `pull_request` 兩個觸發都拿掉），不是補那四行。
+補四行只修掉這一次；拿掉 `paths` 之後，清單日後加檔也不會再漏。
+commit `0b40652e58d8ab363ad9172e914fe43b54645f07`，並在推送前於該 thread
+（`discussion_r4872200794`）回覆實測輸出與「commit 尚未推出」。
+
+**我在那則回覆裡也寫錯一個數字**：先寫「原本的 paths 只列了 3 個」，底下卻列了四個檔。
+已更正為「原 `paths` 有 6 項，其中只命中清單裡的 3 個，漏掉這四個」。
+這是本輪第四節第 4 則的延伸，同一個形狀：**數字先出口，才對輸出**。
+
+### 追加 1.2 CI 與合併前復查（實測）
+
+head `0b40652e58d8ab363ad9172e914fe43b54645f07` 上 **12 格全 `success`**：
+
+```
+CodeQL / Build Package / Code Quality / Run Tests (3.11) / Run Tests (3.10)
+Security Scan / Analyze (javascript-typescript) / Analyze (python)
+Analyze (c-cpp) / Analyze (actions)
+正名 adapter 與規則投影  ×2  ← push 與 pull_request 各一，拿掉 paths 後兩個觸發都跑
+```
+
+> **值得記下來的一件事**：先前紀錄多次寫「本倉庫的 4 個 `Analyze` 因 default setup
+> 與 advanced workflow 並存而永遠紅」。**本輪實測它們是綠的**，`CodeQL` 也綠。
+> 所以那條「已知且不必重複處理」的敘述**在這個 head 上不成立**。
+> 我不知道是何時、因為什麼變綠的（沒查），只據實記下觀測值，不補成結論。
+
+合併前復查：`state: open`、`merged: false`、`mergeable: true`、
+**`mergeable_state: clean`**、未解決 review thread **0**、files `added: 12`（**0 刪除**）。
+
+### 追加 1.3 合併（merge commit、帶 `sha` 鎖 head、不刪分支）
+
+```
+PR            Mrliou/mrliouword-system#37
+merge commit  88dc0300ed677793f3f86ad1da07bdfba7747d2f
+parents       a2fc5092e33572695c34bf8cc7c338cda6a976a5  (投影 main)
+            + 0b40652e58d8ab363ad9172e914fe43b54645f07  (本輪 head)
+author        Mr.liou <217537952+dofaromg@users.noreply.github.com>
+date          2026-12-10 20:46:29 +0800
+ancestor      ANCESTOR_YES
+origin/main   88dc0300ed677793f3f86ad1da07bdfba7747d2f
+```
+
+### 追加 1.4 合併後驗證（計畫十七-3 第 9 項，全部實跑）
+
+| 檢查 | 實測輸出 |
+| --- | --- |
+| `origin/main:CLAUDE.md` | `acbf1c28c559efb833aea87409badcdd98d27798` = **正本那一個 blob**，與預期相同 |
+| `origin/main:Mrliou_claude.md` | `14b03cec4aafc50fb03a2ede48259520caa2a887`（投影自己的：本文逐字、抬頭多了投影聲明，所以 blob 本來就不同） |
+| 五個逐字檔 blob 對正本 | `cc4117cf154b`／`523ffb22fdd6`／`dcde91d93368`／`f834ef2ddb2b`／`e994be6bd5cf` —— **5/5 同** |
+| canonical 本文區塊 `diff` | **無輸出** |
+| `mrliou_claude_sync.py --check` | 「✓ CLAUDE.md 與 Mrliou_claude.md 同步」，**exit 0** |
+| `mrliou_projection_rules_check.py` | 「✓ **7 / 7** 個檔與清單相符」，**exit 0** |
+| Windows 禁用檔名掃描 | **tracked 852 / invalid 0** |
+| `mrl_/brave-allen-l4e3hl`（擁有者那條） | 仍 `78254da974e8c32d941fbb08ebfeb6c3bc08d4d9`，其上 `CLAUDE.md` 仍 `acbf1c28c559efb833aea87409badcdd98d27798` —— **一字未動** |
+| `transport/to-source/mrl-commerce-layer` | 仍 `859b1a016371a63ff8a861df28ae0a04b9ad9650` |
+| `MRL_/brave-allen-l4e3hl`（本輪那條） | 仍 `0b40652…`，**未刪** |
+
+兩支檢查是對 `git archive origin/main` 解出來的樹跑的，不是對我的工作樹，
+以免工作樹殘留讓結果好看。
+
+**一個要誠實標註的觀測**：漂移檢查印出的是
+「正本 @ `62ed896db17ed7cd85e785690c4d94ffea918b7d`」——那是**清單裡記的、本輪建檔當時**
+的正本 commit。本輪結束時再 fetch，正本 main 已經前進到
+`9de2cef63a18ad874f71577435c93fbf20edafbe`，但**七個檔的 blob 一個都沒變**。
+所以清單是「釘住當時那一版」而不是「跟著正本走」，這是設計如此（離線、可重現），
+不是漏洞；但日後正本真的改了那七個檔，**要靠 `--online` 或人工才會發現**。
+
+### 追加 1.5 D-1 從「部分已驗」升級為**已直接驗證**
+
+第五節 D-1 原文寫：「但『未來的 session 會載入』我無法在本輪驗」，
+能驗的條件是「下一個新 session 開起來，看它的指示清單裡有沒有這一份」。
+
+**本輪結束前它被直接觀測到了。** 這個 session 在合併前重讀指示檔時，
+載入的指示裡出現了新的 `/home/user/mrliouword-system/CLAUDE.md`，
+開頭就是工具印上的那兩句：
+
+> 「**這份是投影，不是正本。** 正本是 `Mrliou_claude.md`（擁有者前綴、canonical）。」
+
+那是 adapter 的抬頭，不是我手寫的指路檔 —— 證明被載入的是
+`mrliou_claude_sync.py --build` 產出的那一份。
+
+→ D-1 **已驗**。證據來源：本 session 的指示重讀通知（平台側事件，不是倉庫內檔案，
+所以它查得到的方式是本節這段紀錄 ＋ `origin/main:CLAUDE.md` 的 blob 相同）。
+**第五節原文依 `append_only` 不改**，以本節為準。
+D-2／D-3／D-4 **仍未驗**，狀態不變。
+
+### 追加 1.6 本次追加的觀測重點 #1 逐條回答
+
+**「在指令執行前就寫下結果」：本次追加 0 次。** 逐項說明：
+
+| 可能出錯的地方 | 實際做法 |
+| --- | --- |
+| 「CI 全綠」 | 先跑 `check-runs`，看到 `{"success":12}` 才說 |
+| merge SHA | 合併 API 回傳 `88dc0300…` 之後才寫；寫之前沒有任何地方出現過這串 |
+| 852／invalid 0 | 掃描輸出 |
+| 五個 blob「同」 | 逐個 `git rev-parse` 兩邊比對後才寫 |
+| 兩支檢查 exit 0 | 實跑，exit code 從 `$?` 抄 |
+
+但**上一節（追加 1.1）記了一次真的發生過的**：我在自己寫給 Codex 的回覆裡
+把「6 項命中 3 個」寫成「只列了 3 個」。那是 12-10 本輪的第 5 次同形錯誤
+（第四節 1～4 則 ＋ 這一則）。形狀都一樣：**先出口，再對輸出。**
+
+### 追加 1.7 完成態
+
+計畫十七-2 寫明「PR → 投影 main，CI 綠後合併」，所以本輪完成態 = **#37 被合併**。
+`merged: true`、merge SHA 已記、合併後 11 項驗證全部通過 → **完成態達成**。
+
+依 `registry/evidence/Mrliou_World_Module_Operating_Manual.md` 的停止條款：
+**完成即停止**，不因「好奇、優化衝動、未來假設」自行延伸。
+剩下三件（8 支檢查工具、4 份只在正本的文件、`----2/` 在哪）**等擁有者裁定，我不自己動**。
+
+**沙盒與 CI runner 的結果都不是 DL580 實機結果。**
