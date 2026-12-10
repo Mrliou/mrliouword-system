@@ -1,0 +1,100 @@
+# MRL 命名正名與規則投影檢查
+#
+# 為什麼要這一支（實測，不是推測）：
+#   - 既有 .github/workflows/mrliouword-sdk-ci.yml 的 flake8 只掃
+#     mrliouword_agents/ 與 modules/；
+#   - .github/workflows/mrl-dl580-tools-ci.yml 有 paths: 過濾，而且只掃
+#     tools/dl580/。
+#   → tools/ 根目錄在本倉庫目前沒有任何 CI 覆蓋，所以這兩支新工具要自己掃。
+#
+# 這支擋的是兩件事：
+#   1. adapter CLAUDE.md 與 canonical Mrliou_claude.md 漂移
+#      （正本的 tools/mrliou_claude_sync.py --check，逐字抄過來的）
+#   2. 投影端的規則檔與正本漂移
+#      （tools/mrliou_projection_rules_check.py，離線比對清單裡的 sha256）
+#
+# 兩支都是純標準函式庫，所以這個 job 不裝任何執行期套件（只裝 flake8）。
+# 本檔是純新增，不改既有 workflow 一個字。
+
+name: MRL 命名正名與規則投影
+
+on:
+  # 刻意**不加** paths 過濾。Codex 在 PR #37 指出（review comment 4872176156）：
+  # 清單 docs/governance/Mrliou_MRL_規則投影清單_v1.json 覆蓋 7 個檔，原本的 paths
+  # 有 6 項，但其中只命中清單裡的 3 個，漏掉這四個 ——
+  #   MRL_PROVENANCE.md
+  #   docs/retrospective/SESSION_RECORD_TEMPLATE.md
+  #   docs/governance/MRL_NAMING_LINEAGE.md
+  #   docs/law0/MRL_OPERATING_COGNITION_v1.md
+  # 這四個被 run_offline 逐檔核 sha256，卻過濾不到，而且沒有別的 workflow 會跑
+  # 這支檢查 → 只改它們的 PR 會整個繞過漂移保護。實測確認成立。
+  #
+  # 為什麼不是把那四行補進 paths：補了只修掉這一次。清單日後多一個檔，
+  # 同一個洞就會再開一次，而且沒有任何東西會提醒。拿掉過濾，這一類就不會再發生。
+  # 代價：每個對 main 的 PR 多跑一個 job。這個 job 只裝 flake8，兩支檢查都是
+  # 標準函式庫，是本倉庫最便宜的 job 之一。
+  push:
+    branches:
+      - "MRL_/**"
+      - "mrl_/**"
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  naming-lineage:
+    name: 正名 adapter 與規則投影
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v4
+        with:
+          python-version: "3.11"
+
+      - name: adapter 與 canonical 同步
+        run: python3 tools/mrliou_claude_sync.py --check
+
+      - name: 規則檔與正本清單相符（離線）
+        run: python3 tools/mrliou_projection_rules_check.py
+
+      - name: 安裝 flake8
+        run: pip install flake8
+
+      - name: flake8（語法與未定義名稱）
+        run: |
+          python3 -m flake8 tools/mrliou_claude_sync.py \
+            tools/mrliou_projection_rules_check.py \
+            --count --select=E9,F63,F7,F82 --show-source --statistics
+
+      - name: flake8（複雜度與行長，不帶 --exit-zero）
+        run: |
+          python3 -m flake8 tools/mrliou_claude_sync.py \
+            tools/mrliou_projection_rules_check.py \
+            --count --max-complexity=10 --max-line-length=88 --statistics
+
+      - name: 摘要
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "### 🏷️ MRL 命名正名與規則投影"
+            echo ""
+            echo "| 角色 | 檔案 |"
+            echo "| --- | --- |"
+            echo "| canonical（擁有者前綴） | \`Mrliou_claude.md\` |"
+            echo "| adapter（供應商品牌名） | \`CLAUDE.md\` |"
+            echo ""
+            echo "lineage：\`docs/governance/MRL_NAMING_LINEAGE.md\` L-001"
+            echo ""
+            echo "投影紀錄：\`docs/governance/Mrliou_MRL_投影端規則投影紀錄_v1.md\`"
+            echo ""
+            echo '```'
+            python3 tools/mrliou_claude_sync.py --check 2>&1 | sed 's/^/    /'
+            echo ""
+            python3 tools/mrliou_projection_rules_check.py 2>&1 | sed 's/^/    /'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
