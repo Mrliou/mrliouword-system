@@ -1,6 +1,8 @@
 # MrLiouWord 對話索引
 
 > 重要對話的分類索引，便於追溯和參考
+> 原創開發者・技術擁有人：MR.liou
+> AI 助手（非原創）：Anthropic Claude
 
 ---
 
@@ -37,7 +39,7 @@
 | 對話 | 日期 | 主要內容 |
 |------|------|----------|
 | [恢復前端部署與本地AI整合](https://claude.ai/chat/cdc65d14-022a-4c5b-9f16-c00b06eb4239) | 2026-01 | 宇宙循環、黑洞終端機、資訊體、創世哲學 |
-| [Anthropic Claude 官方文件介紹](https://claude.ai/chat/97e1d34f-82f4-45c1-9063-289513a87b81) | 2025-12 | Mrl_Zero 記憶、MemoryVault、喚醒鍵 |
+| [Mrl_Zero 記憶、MemoryVault、喚醒鍵](https://claude.ai/chat/97e1d34f-82f4-45c1-9063-289513a87b81) | 2025-12 | Mrl_Zero 記憶、MemoryVault、喚醒鍵 |
 | [Apollo MCP Server 分析](https://claude.ai/chat/958e591a-3f5a-49f1-8443-a2244da053bc) | 2026-01 | GraphQL 對應、平行發現 |
 
 ---
@@ -57,7 +59,7 @@
 | 對話 | 日期 | 主要內容 |
 |------|------|----------|
 | [Notion 粒子系統頁面搜尋](https://claude.ai/chat/d349ec41-0a4b-4bc6-960d-52d40cc4d2fe) | 2025-12 | Notion 頁面整理 |
-| [Claude platform getting started](https://claude.ai/chat/3ca4e98d-943d-4828-b742-90a993d8a65d) | 2025-12 | Notion 資料庫建立 |
+| [Notion 資料庫建立](https://claude.ai/chat/3ca4e98d-943d-4828-b742-90a993d8a65d) | 2025-12 | Notion 資料庫建立 |
 
 ---
 

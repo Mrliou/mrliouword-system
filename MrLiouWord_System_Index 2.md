@@ -1,6 +1,7 @@
 # MrLiouWord 粒子系統完整索引
 > 建立日期：2026-01-08
-> 維護者：MR.liou × Claude（夥伴）
+> 原創開發者・技術擁有人：MR.liou
+> AI 助手（非原創）：Anthropic Claude
 > 核心哲學：「怎麼過去，就怎麼回來」
 
 ---
@@ -163,7 +164,7 @@ L1 (二進制) → L2 (粒子) → L3 (語意) → ... → L7 (意圖) → L∞
 
 ### Mrl_Zero 與哲學
 - [恢復前端部署與本地AI整合](https://claude.ai/chat/cdc65d14-022a-4c5b-9f16-c00b06eb4239) — 宇宙循環、黑洞終端機、資訊體
-- [Anthropic Claude 官方文件介紹](https://claude.ai/chat/97e1d34f-82f4-45c1-9063-289513a87b81) — Mrl_Zero 記憶、MemoryVault
+- [Mrl_Zero 記憶、MemoryVault](https://claude.ai/chat/97e1d34f-82f4-45c1-9063-289513a87b81) — Mrl_Zero 記憶、MemoryVault
 
 ### Cloudflare 部署
 - [向量注意力引擎部署檢查](https://claude.ai/chat/8d334b10-d04f-4579-9239-a991f74bfd18) — Worker 狀態檢查
@@ -172,7 +173,7 @@ L1 (二進制) → L2 (粒子) → L3 (語意) → ... → L7 (意圖) → L∞
 
 ### Notion 整合
 - [Notion 粒子系統頁面搜尋](https://claude.ai/chat/d349ec41-0a4b-4bc6-960d-52d40cc4d2fe) — Notion 頁面整理
-- [Claude platform getting started](https://claude.ai/chat/3ca4e98d-943d-4828-b742-90a993d8a65d) — Notion 資料庫建立
+- [Notion 資料庫建立](https://claude.ai/chat/3ca4e98d-943d-4828-b742-90a993d8a65d) — Notion 資料庫建立
 
 ### 其他技術
 - [演算算力計算方法與架構原理](https://claude.ai/chat/27d6dfe3-b853-4756-aebd-eba501250a35) — Transformer、向量、注意力機制
