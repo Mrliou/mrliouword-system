@@ -1,7 +1,8 @@
 ---
 title: "文檔整合驗證報告"
 date: "2026-01-26"
-author: "GitHub Copilot"
+author: "MR.liou"
+ai_assistant: "GitHub Copilot（非原創）"
 origin_signature: "MrLiouWord"
 tags: [verification, documentation, integration, report]
 ---

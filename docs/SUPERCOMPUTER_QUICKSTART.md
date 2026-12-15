@@ -459,5 +459,6 @@ Every AI operation is:
 ---
 
 **Version**: 1.0.0  
-**Author**: MR.liou & Claude  
+**原創開發者・技術擁有人**: MR.liou  
+**AI 助手（非原創）**: Anthropic Claude  
 **Updated**: 2026-02-18

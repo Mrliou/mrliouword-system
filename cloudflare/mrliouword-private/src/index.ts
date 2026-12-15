@@ -9,7 +9,8 @@
  * - 吸收系統 (Absorb) - 外部素材粒子化
  * - 掃描系統 (Scanner) - 3D 掃描處理
  * 
- * Author: MR.liou × Claude
+ * 原創開發者・技術擁有人: MR.liou
+ * AI 助手（非原創）: Anthropic Claude
  * Version: 2.0.0
  */
 
