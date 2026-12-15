@@ -5,7 +5,8 @@ MrLiou AI Supercomputer - Integration Test Suite
 
 Comprehensive tests for multi-provider AI support.
 
-Author: MR.liou & Claude
+原創開發者・技術擁有人: MR.liou
+AI 助手（非原創）: Anthropic Claude
 Version: 1.0.0
 """
 

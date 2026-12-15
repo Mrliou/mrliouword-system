@@ -6,7 +6,8 @@ MrLiou AI Supercomputer - Multi-Provider AI Abstraction Layer
 Zero external dependencies implementation using pure Python standard library.
 Supports OpenAI, Claude, Gemini, Ollama, and Azure OpenAI providers.
 
-Author: MR.liou & Claude
+原創開發者・技術擁有人: MR.liou
+AI 助手（非原創）: Anthropic Claude
 Version: 1.0.0
 Philosophy: 怎麼過去，就怎麼回來 (How you go, so you return)
 """

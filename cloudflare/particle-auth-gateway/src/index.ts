@@ -9,7 +9,8 @@
  * - ROAO 認知循環
  * - World API (心跳/頻率/波紋)
  * 
- * Author: MR.liou × Claude
+ * 原創開發者・技術擁有人: MR.liou
+ * AI 助手（非原創）: Anthropic Claude
  * Philosophy: 怎麼過去，就怎麼回來
  */
 
