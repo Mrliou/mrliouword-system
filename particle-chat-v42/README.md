@@ -178,7 +178,8 @@ MIT
 
 ## Author
 
-MR.liou × Claude
+原創開發者・技術擁有人：MR.liou
+AI 助手（非原創）：Anthropic Claude
 
 ---
 
